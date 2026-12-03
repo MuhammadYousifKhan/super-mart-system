@@ -1,7 +1,7 @@
 {
-  "name": "modern-pos-system",
+  "name": "escooter-showroom-pos",
   "private": true,
-  "version": "1.1.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,9 +12,12 @@
     "electron:dev": "cross-env ELECTRON_DEV_URL=http://localhost:8080 electron .",
     "electron:start": "npm run build && electron .",
     "icons": "electron scripts/make-icons.cjs",
-    "dist": "npm run build && electron-builder --win nsis portable"
+    "dist": "npm run build && electron-builder --win nsis portable",
+    "db:sql": "node scripts/gen-showroom-sql.ts"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@hookform/resolvers": "^3.10.0",
     "@radix-ui/react-accordion": "^1.2.11",
     "@radix-ui/react-alert-dialog": "^1.1.14",
@@ -56,23 +59,27 @@
     "input-otp": "^1.4.2",
     "lucide-react": "^0.462.0",
     "next-themes": "^0.3.0",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-day-picker": "^8.10.1",
     "react-dom": "^18.3.1",
     "react-hook-form": "^7.61.1",
     "react-resizable-panels": "^2.1.9",
     "react-router-dom": "^6.30.1",
+    "read-excel-file": "^9.3.20",
     "recharts": "^2.15.4",
     "sonner": "^1.7.4",
     "tailwind-merge": "^2.6.0",
     "tailwindcss-animate": "^1.0.7",
     "vaul": "^0.9.9",
+    "write-excel-file": "^4.1.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
     "@tailwindcss/typography": "^0.5.16",
     "@types/node": "^22.16.5",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.23",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.3.4",
@@ -91,11 +98,11 @@
     "vite": "^7.3.0"
   },
   "main": "electron/main.cjs",
-  "description": "Super Mart POS",
-  "author": "Super Mart",
+  "description": "E-Scooter Showroom POS",
+  "author": "E-Scooter Showroom",
   "build": {
-    "appId": "com.supermart.pos",
-    "productName": "Super Mart POS",
+    "appId": "com.escooter.showroompos",
+    "productName": "E-Scooter Showroom POS",
     "directories": {
       "output": "release"
     },
