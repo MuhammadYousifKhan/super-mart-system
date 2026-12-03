@@ -58,7 +58,7 @@ export function ThermalPrinterSettings({ storeName }: { storeName: string }) {
   const options = config.printerName && !names.includes(config.printerName) ? [...names, config.printerName] : names;
 
   return (
-    <Card className="card-interactive">
+    <Card>
       <CardHeader>
         <div className="flex items-center gap-2">
           <Printer className="w-5 h-5 text-primary" />
@@ -66,8 +66,8 @@ export function ThermalPrinterSettings({ storeName }: { storeName: string }) {
         </div>
         <CardDescription>
           {available
-            ? 'Choose the receipt printer for this computer. Receipts then print instantly with no print dialog.'
-            : 'Direct receipt printing is available in the desktop app only. In the browser, the normal print dialog is used.'}
+            ? 'Choose the thermal printer for this computer. Payment receipts (80 mm, English labels) then print instantly with no print dialog; invoices, cards and Urdu printouts use the print dialog.'
+            : 'Direct thermal printing is available in the desktop app only. In the browser, the normal print dialog is used (it works with thermal printers too).'}
         </CardDescription>
       </CardHeader>
       {available && (

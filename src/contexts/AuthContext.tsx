@@ -1,9 +1,21 @@
 import React, { useState, useEffect, useRef, ReactNode, useCallback } from 'react';
-import { User, UserRole, UserCredentials } from '@/types/pos';
+import type { Role, StaffUser } from '@/types/showroom';
+import { permissionsFor, type Permissions } from '@/lib/showroom/permissions';
 import { createClient, type User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { AuthContext } from './AuthContextValue';
+
+type User = StaffUser;
+type UserRole = Role;
+
+export interface UserCredentials {
+  email: string;
+  password: string;
+  fullName: string;
+  role: UserRole;
+  branchId?: string;
+}
 
 export interface AuthContextType {
   user: User | null;
@@ -11,6 +23,8 @@ export interface AuthContextType {
   login: (email: string, password: string) => Promise<boolean>;
   logout: () => void;
   isAdmin: boolean;
+  /** What the signed-in user may do (see lib/showroom/permissions.ts). */
+  can: Permissions;
   /** Changes the signed-in user's own name, email (local mode only) or password. */
   updateCredentials: (
     oldEmail: string,
@@ -22,6 +36,7 @@ export interface AuthContextType {
   deleteUser: (email: string) => Promise<boolean>;
   setUserRole: (email: string, role: UserRole) => Promise<boolean>;
   setUserPassword: (email: string, password: string) => Promise<boolean>;
+  setUserBranch: (email: string, branchId: string) => Promise<boolean>;
   /** Email addresses can only be changed in local mode (in Supabase a change needs email confirmation). */
   canChangeEmail: boolean;
   resetPassword: (email: string) => Promise<boolean>;
@@ -61,23 +76,29 @@ async function callManageUsers(body: Record<string, unknown>): Promise<{ ok: boo
 // Activated automatically when VITE_SUPABASE_URL is not set.
 // ============================================================
 const IS_LOCAL_MODE = !import.meta.env.VITE_SUPABASE_URL;
+const LOCAL_SESSION_KEY = 'showroom_local_session';
 
 const DEFAULT_LOCAL_USERS: UserCredentials[] = [
-  { email: 'admin@pos.com', password: 'password', fullName: 'Admin User', role: 'admin' },
-  { email: 'cashier@pos.com', password: 'password', fullName: 'Cashier User', role: 'cashier' },
-  { email: 'frontdesk@pos.com', password: 'password', fullName: 'Front Desk', role: 'frontdesk' },
+  { email: 'admin@pos.com', password: 'password', fullName: 'Owner (Admin)', role: 'admin' },
+  { email: 'manager@pos.com', password: 'password', fullName: 'Showroom Manager', role: 'manager' },
+  { email: 'sales@pos.com', password: 'password', fullName: 'Salesperson', role: 'salesperson' },
 ];
+
+const LOCAL_USERS_KEY = 'showroom_local_users';
 
 function getLocalUsers(): UserCredentials[] {
   try {
-    const stored = localStorage.getItem('pos_local_users');
-    if (stored) return JSON.parse(stored);
+    const stored = localStorage.getItem(LOCAL_USERS_KEY);
+    if (stored) {
+      const users = JSON.parse(stored) as UserCredentials[];
+      return users.map((u) => ({ ...u, role: normalizeUserRole(u.role) }));
+    }
   } catch { /* ignore */ }
   return DEFAULT_LOCAL_USERS;
 }
 
 function saveLocalUsers(users: UserCredentials[]) {
-  localStorage.setItem('pos_local_users', JSON.stringify(users));
+  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
 }
 
 // ============================================================
@@ -85,7 +106,7 @@ function saveLocalUsers(users: UserCredentials[]) {
 // The signed-in user is remembered on this PC until they sign out, so the app can
 // reopen (even without internet) without asking the server who they are.
 // ============================================================
-const CACHED_PROFILE_KEY = 'pos_cached_profile_v1';
+const CACHED_PROFILE_KEY = 'showroom_cached_profile_v1';
 
 function readCachedProfile(): User | null {
   try {
@@ -159,6 +180,7 @@ const PROFILE_REQUEST_TIMEOUT_MS = 10000;
 
 type UserRoleRow = {
   role?: string | null;
+  branch_id?: string | null;
   full_name?: string | null;
   fullName?: string | null;
   name?: string | null;
@@ -170,8 +192,8 @@ type UserRoleRow = {
 function normalizeUserRole(role: string | null | undefined): UserRole {
   const normalized = (role || '').trim().toLowerCase();
   if (normalized === 'admin') return 'admin';
-  if (normalized === 'frontdesk') return 'frontdesk';
-  return 'cashier';
+  if (normalized === 'manager') return 'manager';
+  return 'salesperson';
 }
 
 function resolveDisplayName(row: UserRoleRow | null, fallbackEmail: string): string {
@@ -206,7 +228,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const fetchAllUsers = useCallback(async () => {
     if (IS_LOCAL_MODE) return;
     try {
-      const { data } = await supabase.from('user_roles').select('user_id, email, role, full_name');
+      const { data } = await supabase.from('user_roles').select('user_id, email, role, full_name, branch_id');
       if (data) {
         setDbUsers(
           data.map((d) => ({
@@ -214,7 +236,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             email: d.email,
             password: '***',
             fullName: d.full_name,
-            role: d.role as UserRole,
+            role: normalizeUserRole(d.role),
+            branchId: d.branch_id || undefined,
           }))
         );
       }
@@ -228,10 +251,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     writeCachedProfile(next);
   }, []);
 
-  const loadUserProfile = useCallback(async (userId: string, email: string, authUser: SupabaseAuthUser | null = null) => {
+  /** Loads the role of a signed-in login. Returns false when the login is not showroom staff. */
+  const loadUserProfile = useCallback(async (userId: string, email: string, authUser: SupabaseAuthUser | null = null): Promise<boolean> => {
+    let isStaff = true;
     try {
       // Falls back to the role saved at the last successful sign-in, so an admin who is offline
-      // is not demoted to cashier just because the role lookup could not reach the server.
+      // is not demoted to salesperson just because the role lookup could not reach the server.
       const lastKnownRoleForThisUser: UserRole | null =
         currentUserRef.current?.id === userId ? currentUserRef.current.role : cachedRoleFor(userId);
 
@@ -251,18 +276,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           !!byUserIdError.code?.startsWith('5');
 
         if (isSchemaOrServerIssue) {
-          console.warn('User roles table is unavailable. Falling back to cashier role.');
-          toast.warning('User roles table not found. Defaulting to Cashier. Run SUPABASE_SETUP.sql (including user_roles).');
+          console.warn('User roles table is unavailable. Falling back to salesperson role.');
+          toast.warning('User roles table not found. Defaulting to Salesperson. Run SHOWROOM_SETUP.sql in Supabase.');
         } else {
           console.error('Failed to fetch user role by user_id:', byUserIdError);
-          toast.warning('Could not load your role. Defaulting to Cashier. Check RLS + user_roles row.');
+          toast.warning('Could not load your role. Defaulting to Salesperson. Check the user_roles row for this login.');
         }
 
         applyUser({
           id: userId,
           email,
           fullName: resolveDisplayNameFromAuthUser(authUser, email),
-          role: lastKnownRoleForThisUser ?? 'cashier',
+          role: lastKnownRoleForThisUser ?? 'salesperson',
         });
         return;
       }
@@ -285,18 +310,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             !!byEmailError.code?.startsWith('5');
 
           if (isSchemaOrServerIssue) {
-            console.warn('User roles table is unavailable. Falling back to cashier role.');
-            toast.warning('User roles table not found. Defaulting to Cashier. Run SUPABASE_SETUP.sql (including user_roles).');
+            console.warn('User roles table is unavailable. Falling back to salesperson role.');
+            toast.warning('User roles table not found. Defaulting to Salesperson. Run SHOWROOM_SETUP.sql in Supabase.');
           } else {
             console.error('Failed to fetch user role by email fallback:', byEmailError);
-            toast.warning('Could not load your role. Defaulting to Cashier. Check RLS + user_roles row.');
+            toast.warning('Could not load your role. Defaulting to Salesperson. Check the user_roles row for this login.');
           }
 
           applyUser({
             id: userId,
             email,
             fullName: resolveDisplayNameFromAuthUser(authUser, email),
-            role: lastKnownRoleForThisUser ?? 'cashier',
+            role: lastKnownRoleForThisUser ?? 'salesperson',
           });
           return;
         }
@@ -312,16 +337,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email,
           fullName: resolveDisplayName(resolvedRoleRow, email),
           role: resolvedRole,
+          branchId: resolvedRoleRow.branch_id || undefined,
         });
-        if (resolvedRole === 'admin') fetchAllUsers();
+        // Every role needs the staff list (salesperson names on sales and reports).
+        void fetchAllUsers();
       } else {
-        console.warn('No role row found in user_roles for this login. Falling back to cashier role.');
-        applyUser({
-          id: userId,
-          email,
-          fullName: resolveDisplayNameFromAuthUser(authUser, email),
-          role: lastKnownRoleForThisUser ?? 'cashier',
-        });
+        // A login without a role is not showroom staff (e.g. someone who signed up on their own).
+        // The database would show them nothing anyway; keep them out of the app with a clear message.
+        console.warn('No role row found in user_roles for this login.');
+        isStaff = false;
+        toast.error(`${email} has no role in this showroom. Ask the Admin to add you in Settings > Users.`, { duration: 8000 });
+        clearCachedProfile();
+        clearStoredSupabaseSession();
+        setUser(null);
+        void supabase.auth.signOut();
       }
     } catch (err) {
       const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
@@ -338,27 +367,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         id: userId,
         email: email,
         fullName: resolveDisplayNameFromAuthUser(authUser, email),
-        role: (currentUserRef.current?.id === userId ? currentUserRef.current.role : cachedRoleFor(userId)) ?? 'cashier',
+        role: (currentUserRef.current?.id === userId ? currentUserRef.current.role : cachedRoleFor(userId)) ?? 'salesperson',
       });
     } finally {
       setIsLoading(false);
     }
+    return isStaff;
   }, [fetchAllUsers, applyUser]);
 
   useEffect(() => {
     if (IS_LOCAL_MODE) {
       console.info(
         '%c[LOCAL MODE] Supabase is not configured. Using demo accounts.\n' +
-        'Login with: admin@pos.com / password  (or cashier@pos.com / frontdesk@pos.com)',
+        'Login with: admin@pos.com / password  (or manager@pos.com / sales@pos.com)',
         'color: #f59e0b; font-weight: bold;'
       );
 
-      const savedSession = localStorage.getItem('pos_local_session');
+      const savedSession = localStorage.getItem(LOCAL_SESSION_KEY);
       if (savedSession) {
         try {
-          setUser(JSON.parse(savedSession));
+          const saved = JSON.parse(savedSession) as User;
+          setUser({ ...saved, role: normalizeUserRole(saved.role) });
         } catch { /* ignore bad data */ }
       }
+      setDbUsers(getLocalUsers());
 
       setIsLoading(false);
       return;
@@ -462,9 +494,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: match.email,
           fullName: match.fullName,
           role: match.role,
+          branchId: match.branchId,
         };
         setUser(localUser);
-        localStorage.setItem('pos_local_session', JSON.stringify(localUser));
+        localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(localUser));
         setIsLoading(false);
         return true;
       } else {
@@ -486,7 +519,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       if (data?.user) {
-        await loadUserProfile(data.user.id, data.user.email || email, data.user);
+        const isStaff = await loadUserProfile(data.user.id, data.user.email || email, data.user);
+        if (!isStaff) return false;
       } else {
         toast.error('Login succeeded but no user session was returned.');
         return false;
@@ -530,7 +564,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
 
     if (IS_LOCAL_MODE) {
-      localStorage.removeItem('pos_local_session');
+      localStorage.removeItem(LOCAL_SESSION_KEY);
       return;
     }
 
@@ -610,6 +644,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       users[idx] = { ...users[idx], ...newCredentials };
       saveLocalUsers(users);
       setDbUsers([...users]);
+      // Changing your own name (or email) shows straight away, without signing in again.
+      if (user && user.email.toLowerCase() === oldEmail.toLowerCase()) {
+        const next: User = {
+          ...user,
+          fullName: users[idx].fullName,
+          email: users[idx].email,
+          id: `local-${users[idx].email}`,
+        };
+        setUser(next);
+        localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(next));
+      }
       return true;
     }
 
@@ -664,7 +709,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email: credentials.email,
         password: credentials.password,
         fullName: credentials.fullName,
-        role: credentials.role || 'cashier',
+        role: credentials.role || 'salesperson',
+        branchId: credentials.branchId,
       };
       users.push(newUser);
       saveLocalUsers(users);
@@ -676,7 +722,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email: credentials.email,
       password: credentials.password,
       fullName: credentials.fullName,
-      role: credentials.role || 'cashier',
+      role: credentials.role || 'salesperson',
+      branchId: credentials.branchId,
     });
     if (!result.ok) {
       toast.error(result.error);
@@ -749,6 +796,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
+  const setUserBranch = async (email: string, branchId: string): Promise<boolean> => {
+    if (IS_LOCAL_MODE) {
+      const users = getLocalUsers().map(u => (u.email.toLowerCase() === email.toLowerCase() ? { ...u, branchId } : u));
+      saveLocalUsers(users);
+      setDbUsers([...users]);
+      if (user && user.email.toLowerCase() === email.toLowerCase()) {
+        const next = { ...user, branchId };
+        setUser(next);
+        localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(next));
+      }
+      return true;
+    }
+    const target = findDbUser(email);
+    if (!target?.id) {
+      toast.error('User not found');
+      return false;
+    }
+    const result = await callManageUsers({ action: 'set_branch', userId: target.id, branchId });
+    if (!result.ok) {
+      toast.error(result.error);
+      return false;
+    }
+    await fetchAllUsers();
+    if (user && user.id === target.id) applyUser({ ...user, branchId });
+    return true;
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -757,12 +831,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         login,
         logout,
         isAdmin: user?.role === 'admin',
+        can: permissionsFor(user?.role),
         updateCredentials,
         getUsers,
         createUser,
         deleteUser,
         setUserRole,
         setUserPassword,
+        setUserBranch,
         canChangeEmail: IS_LOCAL_MODE,
         resetPassword,
       }}

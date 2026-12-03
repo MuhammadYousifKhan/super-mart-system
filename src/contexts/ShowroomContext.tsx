@@ -1,0 +1,547 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { toast } from 'sonner';
+import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/contexts/useAuth';
+import type {
+  Account,
+  Attachment,
+  AttachmentKind,
+  AttachmentOwner,
+  Branch,
+  ShowroomData,
+  ShowroomSettings,
+  TableName,
+} from '@/types/showroom';
+import { derive, type Derived } from '@/lib/showroom/derive';
+import { lateFeesDue } from '@/lib/showroom/installments';
+import { newId, nowIso, todayStr } from '@/lib/showroom/format';
+import { SYNCED_TABLES } from '@/data/schema';
+import { localDb, getMeta, setMeta, type OutboxItem } from '@/data/localDb';
+import {
+  CLOUD_ENABLED,
+  checkServer,
+  discardOutboxItem,
+  errorText,
+  fromDbRow,
+  pullAttachments,
+  pullTable,
+  pushOutbox,
+  retryFailed,
+  type ServerState,
+} from '@/data/cloudSync';
+import { createActions, type ActionCtx, type Change, type ShowroomActions } from '@/data/actions';
+import { MAIN_BRANCH_ID, defaultAccounts, defaultBranch, emptyData, withDefaults } from '@/data/defaults';
+import { loadDemoData as runDemo } from '@/data/demoData';
+import { ShowroomContext } from './ShowroomContextValue';
+
+export interface SyncState {
+  mode: 'local' | 'cloud';
+  online: boolean;
+  syncing: boolean;
+  server: 'checking' | ServerState;
+  pending: number;
+  failed: number;
+  live: boolean;
+  lastSyncedAt?: string;
+  lastError?: string;
+  /** Cloud mode on a new device: nothing downloaded yet. */
+  neverSynced: boolean;
+}
+
+export interface ShowroomContextValue extends ShowroomActions {
+  ready: boolean;
+  data: ShowroomData;
+  settings: ShowroomSettings;
+  derived: Derived;
+  sync: SyncState;
+  syncNow: () => Promise<void>;
+  /** The latest data and balances, including changes saved a moment ago (for printing right after saving). */
+  fresh: () => { data: ShowroomData; derived: Derived };
+  /** Branch new documents are saved under (the user's branch). */
+  branchId: string;
+  branches: Branch[];
+  accounts: Account[];
+  loadAttachments: (ownerType: AttachmentOwner, ownerId: string) => Promise<Attachment[]>;
+  addAttachment: (input: { ownerType: AttachmentOwner; ownerId: string; kind: AttachmentKind; name: string; mimeType: string; dataUrl: string }) => Promise<Attachment>;
+  removeAttachment: (id: string) => Promise<void>;
+  exportBackup: () => Promise<string>;
+  restoreBackup: (json: string) => Promise<number>;
+  eraseLocalData: () => Promise<void>;
+  loadDemoData: () => Promise<void>;
+  failedChanges: () => Promise<OutboxItem[]>;
+  retryFailedChanges: () => Promise<void>;
+  discardFailedChange: (seq: number) => Promise<void>;
+}
+
+type Row = { id: string } & Record<string, unknown>;
+
+const PUSH_EVERY_MS = 15000;
+const PULL_EVERY_MS = 60000;
+const PULL_EVERY_WHEN_LIVE_MS = 5 * 60000;
+
+export function ShowroomProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  const userRef = useRef(user);
+  userRef.current = user;
+
+  const dataRef = useRef<ShowroomData>(emptyData());
+  const [version, setVersion] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [today, setToday] = useState(todayStr());
+  const pendingKeys = useRef(new Set<string>());
+
+  const [sync, setSync] = useState<SyncState>({
+    mode: CLOUD_ENABLED ? 'cloud' : 'local',
+    online: typeof navigator === 'undefined' ? true : navigator.onLine,
+    syncing: false,
+    server: CLOUD_ENABLED ? 'checking' : 'ready',
+    pending: 0,
+    failed: 0,
+    live: false,
+    neverSynced: false,
+  });
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const data = useMemo(() => dataRef.current, [version]);
+  const derived = useMemo(() => derive(data, today), [data, today]);
+  const derivedRef = useRef<{ data: ShowroomData; d: Derived }>({ data, d: derived });
+  derivedRef.current = { data, d: derived };
+
+  const settings = useMemo(() => withDefaults(data.settings.find((s) => s.id === 'store' && !s.isDeleted)), [data.settings]);
+  const branches = useMemo(() => data.branches.filter((b) => !b.isDeleted && b.isActive), [data.branches]);
+  const accounts = useMemo(() => data.accounts.filter((a) => !a.isDeleted && a.isActive), [data.accounts]);
+  const branchId = useMemo(() => {
+    if (user?.branchId && branches.some((b) => b.id === user.branchId)) return user.branchId;
+    return branches[0]?.id || MAIN_BRANCH_ID;
+  }, [user?.branchId, branches]);
+  const branchIdRef = useRef(branchId);
+  branchIdRef.current = branchId;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  // ------------------------------------------------------------------
+  // Writing
+  // ------------------------------------------------------------------
+
+  const refreshOutboxCounts = useCallback(async () => {
+    if (!CLOUD_ENABLED) return;
+    const items = await localDb.outbox.toArray();
+    pendingKeys.current = new Set(items.map((i) => `${i.table}:${i.rowId}`));
+    const failed = items.filter((i) => i.failed);
+    setSync((s) => ({
+      ...s,
+      pending: items.length - failed.length,
+      failed: failed.length,
+      lastError: failed.length ? failed[failed.length - 1].lastError : s.lastError,
+    }));
+  }, []);
+
+  /** Puts rows into memory (and the local database when `persist`). */
+  const mergeRows = useCallback((table: TableName, rows: Row[]) => {
+    if (!rows.length) return;
+    const prev = dataRef.current;
+    const list = (prev[table] as unknown as Row[]).slice();
+    const index = new Map(list.map((r, i) => [r.id, i]));
+    for (const r of rows) {
+      const i = index.get(r.id);
+      if (i === undefined) {
+        index.set(r.id, list.length);
+        list.push(r);
+      } else {
+        list[i] = r;
+      }
+    }
+    dataRef.current = { ...prev, [table]: list };
+  }, []);
+
+  const pushTimer = useRef<number | null>(null);
+  const runSyncRef = useRef<() => Promise<void>>(async () => {});
+  const schedulePush = useCallback((ms = 400) => {
+    if (!CLOUD_ENABLED) return;
+    if (pushTimer.current) window.clearTimeout(pushTimer.current);
+    pushTimer.current = window.setTimeout(() => void runSyncRef.current(), ms);
+  }, []);
+
+  const commit = useCallback(
+    async (changes: Change[]) => {
+      if (!changes.length) return;
+      const byTable = new Map<TableName, Row[]>();
+      for (const ch of changes) {
+        const row = ch.row as unknown as Row;
+        if (!byTable.has(ch.table)) byTable.set(ch.table, []);
+        byTable.get(ch.table)!.push(row);
+      }
+      for (const [table, rows] of byTable) mergeRows(table, rows);
+      setVersion((v) => v + 1);
+
+      const tables = [...byTable.keys()].map((t) => localDb.table_(t));
+      await localDb.transaction('rw', [...tables, localDb.outbox], async () => {
+        for (const [table, rows] of byTable) await localDb.table_(table).bulkPut(rows);
+        if (CLOUD_ENABLED) {
+          const createdAt = nowIso();
+          await localDb.outbox.bulkAdd(
+            [...byTable].flatMap(([table, rows]) => rows.map((row) => ({ table, rowId: row.id, row, createdAt, attempts: 0 })))
+          );
+        }
+      });
+      if (CLOUD_ENABLED) {
+        for (const [table, rows] of byTable) for (const r of rows) pendingKeys.current.add(`${table}:${r.id}`);
+        setSync((s) => ({ ...s, pending: s.pending + changes.length }));
+        schedulePush();
+      }
+    },
+    [mergeRows, schedulePush]
+  );
+
+  /** Rows from the cloud: applied unless this device has its own unsent change to that row. */
+  const applyRemote = useCallback(async (table: TableName, rows: Row[]) => {
+    const fresh = rows.filter((r) => r.id && !pendingKeys.current.has(`${table}:${r.id}`));
+    if (!fresh.length) return;
+    mergeRows(table, fresh);
+    setVersion((v) => v + 1);
+    await localDb.table_(table).bulkPut(fresh);
+  }, [mergeRows]);
+
+  // ------------------------------------------------------------------
+  // Loading and defaults
+  // ------------------------------------------------------------------
+
+  const ensureDefaults = useCallback(async () => {
+    const d = dataRef.current;
+    const changes: Change[] = [];
+    if (!d.branches.length) changes.push({ table: 'branches', row: defaultBranch() });
+    if (!d.accounts.length) for (const a of defaultAccounts()) changes.push({ table: 'accounts', row: a });
+    if (changes.length) await commit(changes);
+  }, [commit]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const loaded = emptyData();
+      for (const t of SYNCED_TABLES) {
+        (loaded as unknown as Record<string, Row[]>)[t] = (await localDb.table_(t).toArray()) as Row[];
+      }
+      if (cancelled) return;
+      dataRef.current = loaded;
+      setVersion((v) => v + 1);
+      await refreshOutboxCounts();
+      if (!CLOUD_ENABLED) {
+        await ensureDefaults();
+      } else {
+        const synced = await getMeta<boolean>('everSynced');
+        setSync((s) => ({ ...s, neverSynced: !synced }));
+      }
+      setReady(true);
+    })().catch((err) => {
+      console.error('Could not open the local database', err);
+      toast.error('Could not open the data on this device. Close other copies of the app and reload.');
+      setReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ensureDefaults, refreshOutboxCounts]);
+
+  // Day changes at midnight: installments become due/overdue.
+  useEffect(() => {
+    const t = window.setInterval(() => setToday(todayStr()), 60000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // ------------------------------------------------------------------
+  // Cloud sync
+  // ------------------------------------------------------------------
+
+  const syncing = useRef(false);
+  const lastPull = useRef(0);
+  const liveRef = useRef(false);
+
+  const runSync = useCallback(async () => {
+    if (!CLOUD_ENABLED || !userRef.current || syncing.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSync((s) => ({ ...s, online: false }));
+      return;
+    }
+    syncing.current = true;
+    setSync((s) => ({ ...s, syncing: true, online: true }));
+    try {
+      const server = await checkServer();
+      setSync((s) => ({ ...s, server }));
+      if (server !== 'ready') return;
+
+      const pushed = await pushOutbox();
+      if (pushed.offline) {
+        setSync((s) => ({ ...s, lastError: pushed.lastError }));
+        return;
+      }
+      await refreshOutboxCounts();
+
+      const pullDue = Date.now() - lastPull.current > (liveRef.current ? PULL_EVERY_WHEN_LIVE_MS : PULL_EVERY_MS);
+      if (pullDue) {
+        for (const t of SYNCED_TABLES) {
+          const since = await getMeta<string>(`pulled:${t}`);
+          const { rows, maxUpdatedAt } = await pullTable(t, since);
+          await applyRemote(t as TableName, rows as Row[]);
+          if (maxUpdatedAt && maxUpdatedAt !== since) await setMeta(`pulled:${t}`, maxUpdatedAt);
+        }
+        lastPull.current = Date.now();
+        await setMeta('everSynced', true);
+        await ensureDefaults();
+      }
+      setSync((s) => ({ ...s, lastSyncedAt: nowIso(), neverSynced: false, lastError: s.failed ? s.lastError : undefined }));
+    } catch (err) {
+      setSync((s) => ({ ...s, lastError: errorText(err) }));
+    } finally {
+      syncing.current = false;
+      setSync((s) => ({ ...s, syncing: false }));
+    }
+  }, [applyRemote, ensureDefaults, refreshOutboxCounts]);
+  runSyncRef.current = runSync;
+
+  const syncNow = useCallback(async () => {
+    lastPull.current = 0;
+    await runSync();
+  }, [runSync]);
+
+  useEffect(() => {
+    if (!CLOUD_ENABLED || !ready || !user) return;
+    void runSync();
+    const push = window.setInterval(() => {
+      if (pendingKeys.current.size) void runSync();
+    }, PUSH_EVERY_MS);
+    const pull = window.setInterval(() => void runSync(), PULL_EVERY_MS);
+    const onOnline = () => {
+      setSync((s) => ({ ...s, online: true }));
+      void syncNow();
+    };
+    const onOffline = () => setSync((s) => ({ ...s, online: false, live: false }));
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void runSync();
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(push);
+      window.clearInterval(pull);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [ready, user, runSync, syncNow]);
+
+  // Live updates from other PCs.
+  useEffect(() => {
+    if (!CLOUD_ENABLED || !ready || !user || sync.server !== 'ready') return;
+    const synced = new Set(SYNCED_TABLES);
+    const channel: RealtimeChannel = supabase
+      .channel('showroom-live')
+      .on('postgres_changes', { event: '*', schema: 'public' }, (payload) => {
+        const table = payload.table;
+        const row = payload.new as Record<string, unknown> | undefined;
+        if (!synced.has(table) || !row || !row.id) return;
+        void applyRemote(table as TableName, [fromDbRow(table, row) as Row]);
+      })
+      .subscribe((status) => {
+        liveRef.current = status === 'SUBSCRIBED';
+        setSync((s) => ({ ...s, live: status === 'SUBSCRIBED' }));
+      });
+    return () => {
+      liveRef.current = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [ready, user, sync.server, applyRemote]);
+
+  // ------------------------------------------------------------------
+  // Actions
+  // ------------------------------------------------------------------
+
+  const fresh = useCallback(() => {
+    const cur = derivedRef.current;
+    if (cur.data === dataRef.current) return { data: cur.data, derived: cur.d };
+    const d = derive(dataRef.current, todayStr());
+    derivedRef.current = { data: dataRef.current, d };
+    return { data: dataRef.current, derived: d };
+  }, []);
+
+  const actions = useMemo(() => {
+    const ctx: ActionCtx = {
+      data: () => dataRef.current,
+      derived: () => fresh().derived,
+      settings: () => settingsRef.current,
+      actor: () => {
+        const u = userRef.current;
+        return { userId: u?.id || 'unknown', userName: u?.fullName || u?.email || 'Unknown', role: u?.role || 'salesperson' };
+      },
+      branchId: () => branchIdRef.current,
+      commit,
+    };
+    return createActions(ctx);
+  }, [commit, fresh]);
+
+  // Late fees: charged once per overdue installment (same result on every PC).
+  const chargingFees = useRef(false);
+  useEffect(() => {
+    if (!ready || chargingFees.current) return;
+    const due = lateFeesDue(data, derived, today);
+    if (!due.length) return;
+    chargingFees.current = true;
+    const byId = new Map(data.installments.map((i) => [i.id, i]));
+    const changes: Change[] = due
+      .map((f) => {
+        const inst = byId.get(f.id);
+        return inst ? { table: 'installments' as const, row: { ...inst, ...f, updatedAt: nowIso() } } : null;
+      })
+      .filter((c): c is Change<'installments'> => !!c);
+    void commit(changes).finally(() => {
+      chargingFees.current = false;
+    });
+  }, [ready, data, derived, today, commit]);
+
+  // ------------------------------------------------------------------
+  // Attachments (photos, CNIC, documents)
+  // ------------------------------------------------------------------
+
+  const loadAttachments = useCallback(async (ownerType: AttachmentOwner, ownerId: string) => {
+    const table = localDb.table_('attachments');
+    if (CLOUD_ENABLED && navigator.onLine) {
+      try {
+        const remote = await pullAttachments(ownerType, ownerId);
+        const fresh = remote.filter((r) => !pendingKeys.current.has(`attachments:${r.id}`));
+        if (fresh.length) await table.bulkPut(fresh as Row[]);
+      } catch {
+        /* offline or not set up: the local copy is shown */
+      }
+    }
+    const rows = (await table.where('[ownerType+ownerId]').equals([ownerType, ownerId]).toArray()) as unknown as Attachment[];
+    return rows.filter((r) => !r.isDeleted).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }, []);
+
+  const saveAttachmentRow = useCallback(
+    async (row: Attachment) => {
+      await localDb.transaction('rw', [localDb.table_('attachments'), localDb.outbox], async () => {
+        await localDb.table_('attachments').put(row as unknown as Row);
+        if (CLOUD_ENABLED) {
+          await localDb.outbox.add({ table: 'attachments', rowId: row.id, row: row as unknown as Row, createdAt: nowIso(), attempts: 0 });
+        }
+      });
+      if (CLOUD_ENABLED) {
+        pendingKeys.current.add(`attachments:${row.id}`);
+        setSync((s) => ({ ...s, pending: s.pending + 1 }));
+        schedulePush();
+      }
+    },
+    [schedulePush]
+  );
+
+  const addAttachment = useCallback<ShowroomContextValue['addAttachment']>(
+    async (input) => {
+      const t = nowIso();
+      const row: Attachment = { ...input, id: newId(), createdAt: t, updatedAt: t };
+      await saveAttachmentRow(row);
+      return row;
+    },
+    [saveAttachmentRow]
+  );
+
+  const removeAttachment = useCallback(
+    async (id: string) => {
+      const row = (await localDb.table_('attachments').get(id)) as unknown as Attachment | undefined;
+      if (!row) return;
+      await saveAttachmentRow({ ...row, isDeleted: true, updatedAt: nowIso() });
+    },
+    [saveAttachmentRow]
+  );
+
+  // ------------------------------------------------------------------
+  // Backup, restore, demo data
+  // ------------------------------------------------------------------
+
+  const exportBackup = useCallback(async () => {
+    const attachments = await localDb.table_('attachments').toArray();
+    return JSON.stringify({ app: 'scooter-showroom-pos', version: 1, exportedAt: nowIso(), data: { ...dataRef.current, attachments } });
+  }, []);
+
+  const restoreBackup = useCallback(
+    async (json: string) => {
+      if (userRef.current?.role !== 'admin') throw new Error('Only the Admin can restore a backup.');
+      let parsed: { app?: string; data?: Record<string, Row[]> };
+      try {
+        parsed = JSON.parse(json);
+      } catch {
+        throw new Error('This file is not a showroom backup.');
+      }
+      if (parsed.app !== 'scooter-showroom-pos' || !parsed.data) throw new Error('This file is not a showroom backup.');
+      const changes: Change[] = [];
+      let count = 0;
+      for (const t of SYNCED_TABLES) {
+        for (const row of parsed.data[t] || []) {
+          if (!row?.id) continue;
+          changes.push({ table: t as TableName, row: row as never });
+          count++;
+        }
+      }
+      await commit(changes);
+      for (const a of (parsed.data.attachments || []) as unknown as Attachment[]) {
+        if (a?.id) await saveAttachmentRow(a);
+      }
+      return count;
+    },
+    [commit, saveAttachmentRow]
+  );
+
+  const eraseLocalData = useCallback(async () => {
+    if (CLOUD_ENABLED) throw new Error('Data is kept in the cloud database: it cannot be erased from here.');
+    await localDb.transaction('rw', localDb.tables, async () => {
+      for (const t of localDb.tables) await t.clear();
+    });
+    dataRef.current = emptyData();
+    setVersion((v) => v + 1);
+    await ensureDefaults();
+  }, [ensureDefaults]);
+
+  const loadDemoData = useCallback(async () => {
+    await runDemo(actions, () => dataRef.current, () => derivedRef.current.d);
+  }, [actions]);
+
+  const failedChanges = useCallback(async () => (await localDb.outbox.toArray()).filter((i) => i.failed), []);
+  const retryFailedChanges = useCallback(async () => {
+    await retryFailed();
+    await refreshOutboxCounts();
+    await syncNow();
+  }, [refreshOutboxCounts, syncNow]);
+  const discardFailedChange = useCallback(
+    async (seq: number) => {
+      await discardOutboxItem(seq);
+      await refreshOutboxCounts();
+    },
+    [refreshOutboxCounts]
+  );
+
+  const value: ShowroomContextValue = {
+    ...actions,
+    ready,
+    data,
+    settings,
+    derived,
+    sync,
+    syncNow,
+    fresh,
+    branchId,
+    branches,
+    accounts,
+    loadAttachments,
+    addAttachment,
+    removeAttachment,
+    exportBackup,
+    restoreBackup,
+    eraseLocalData,
+    loadDemoData,
+    failedChanges,
+    retryFailedChanges,
+    discardFailedChange,
+  };
+
+  return <ShowroomContext.Provider value={value}>{children}</ShowroomContext.Provider>;
+}
