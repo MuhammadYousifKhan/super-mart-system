@@ -17,6 +17,7 @@ import { ConfirmDialog } from '@/components/showroom/settings/ConfirmDialog';
 import { downloadCsv, printReport, type ReportColumn } from '@/lib/reportExport';
 import { fmtDate, fmtMonth, round2, rs, todayStr } from '@/lib/showroom/format';
 import type { Expense, RecurringExpense } from '@/types/showroom';
+import { useShowMore } from '@/components/showroom/showMore';
 
 const ALL = '__all__';
 
@@ -101,6 +102,7 @@ export default function Expenses() {
     }
   };
 
+  const { visible, more } = useShowMore(rows);
   return (
     <Page>
       <PageHeader
@@ -217,7 +219,7 @@ export default function Expenses() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((e) => (
+              {visible.map((e) => (
                 <TableRow key={e.id}>
                   <TableCell className="font-mono text-xs">{e.number}</TableCell>
                   <TableCell className="whitespace-nowrap">{fmtDate(e.date)}</TableCell>
@@ -258,6 +260,7 @@ export default function Expenses() {
               </TableRow>
             </TableFooter>
           </Table>
+          {more}
         </div>
       )}
 

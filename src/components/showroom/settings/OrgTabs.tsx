@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/contexts/useAuth';
-import { useShowroom } from '@/contexts/useShowroom';
+import { useShowroom, useShowroomSync } from '@/contexts/useShowroom';
 import { Field, NumberInput } from '@/components/showroom/common';
 import { ROLE_LABEL } from '@/lib/showroom/permissions';
 import { rs } from '@/lib/showroom/format';
@@ -418,7 +418,8 @@ function PasswordDialog({ email, onOpenChange }: { email: string | null; onOpenC
 
 export function UsersTab() {
   const { user, getUsers, deleteUser, setUserRole, setUserBranch } = useAuth();
-  const { branches, sync } = useShowroom();
+  const { branches } = useShowroom();
+  const { sync } = useShowroomSync();
   const [adding, setAdding] = useState(false);
   const [passwordFor, setPasswordFor] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);

@@ -115,6 +115,9 @@ export interface Derived {
 
 const live = <T extends { isDeleted?: boolean }>(rows: T[]) => rows.filter((r) => !r.isDeleted);
 
+/** Plain text order. Dates are ISO strings, so this is date order, and far quicker than localeCompare. */
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** A sale counts as delivered (revenue, customer owes the total) once it is no longer a booking. */
 export const isDelivered = (s: Pick<Sale, 'status'>) => s.status === 'open' || s.status === 'paid' || s.status === 'returned';
 
@@ -241,7 +244,7 @@ export function derive(data: ShowroomData, today = todayStr()): Derived {
       paymentsBySale.get(sid)!.push(p);
     }
   }
-  for (const list of paymentsBySale.values()) list.sort((a, b) => a.date.localeCompare(b.date));
+  for (const list of paymentsBySale.values()) list.sort((a, b) => cmp(a.date, b.date));
   for (const p of effective) {
     if (p.partyType !== 'customer' || p.direction !== 'in') continue;
     for (const a of p.allocations || []) {
@@ -313,9 +316,11 @@ export function derive(data: ShowroomData, today = todayStr()): Derived {
 
   // Ledger.
   const ledger: LedgerEntry[] = [];
-  const push = (e: Omit<LedgerEntry, 'day'>) => {
+  const push = (e: Omit<LedgerEntry, 'day'> & { day?: string }) => {
     if (!e.debit && !e.credit) return;
-    ledger.push({ ...e, day: dayOf(e.date) });
+    // Every entry is a fresh object made for this call, so the day is filled in place (no copy).
+    if (e.day === undefined) e.day = dayOf(e.date);
+    ledger.push(e as LedgerEntry);
   };
   for (const c of customers) {
     const ob = c.openingBalance || 0;
@@ -415,7 +420,7 @@ export function derive(data: ShowroomData, today = todayStr()): Derived {
       description: `${e.category}${e.note ? `: ${e.note}` : ''}`,
     });
   }
-  ledger.sort((a, b) => (a.day === b.day ? a.date.localeCompare(b.date) : a.day.localeCompare(b.day)));
+  ledger.sort((a, b) => (a.day === b.day ? cmp(a.date, b.date) : cmp(a.day, b.day)));
 
   const customerBalance = new Map<string, number>();
   const supplierBalance = new Map<string, number>();

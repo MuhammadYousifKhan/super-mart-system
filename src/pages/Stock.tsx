@@ -32,6 +32,7 @@ import { normSerial, num, rs } from '@/lib/showroom/format';
 import { daysInStock } from '@/components/showroom/stock/stockUtils';
 import { cn } from '@/lib/utils';
 import type { Part, ScooterModel, ScooterUnit, UnitStatus } from '@/types/showroom';
+import { useShowMore } from '@/components/showroom/showMore';
 
 const ANY = '__any__';
 type Tab = 'scooters' | 'models' | 'parts';
@@ -134,6 +135,7 @@ function ScootersTab() {
     });
   const selectedUnits = units.filter((u) => selected.has(u.id));
 
+  const { visible, more } = useShowMore(rows);
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -264,7 +266,7 @@ function ScootersTab() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((u) => {
+              {visible.map((u) => {
                 const m = derived.modelById.get(u.modelId);
                 const days = daysInStock(u, today);
                 const old = u.status === 'in_stock' && days > settings.agingDays;
@@ -315,6 +317,7 @@ function ScootersTab() {
               })}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
       <p className="text-xs text-muted-foreground">{rows.length} scooter(s) shown</p>
@@ -534,6 +537,7 @@ function PartsTab() {
     }
   };
 
+  const { visible, more } = useShowMore(rows);
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
@@ -595,7 +599,7 @@ function PartsTab() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((p) => {
+              {visible.map((p) => {
                 const qty = derived.partQty.get(p.id) || 0;
                 const low = qty <= p.minQty;
                 return (
@@ -643,6 +647,7 @@ function PartsTab() {
               })}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
 

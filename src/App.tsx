@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { Toaster } from '@/components/ui/toaster';
 import { Toaster as Sonner } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -16,27 +16,80 @@ import Login from './pages/Login';
 import NotFound from './pages/NotFound';
 
 // Pages load on first visit, so the app opens quickly on phones and tablets.
-const Dashboard = lazy(() => import('./pages/Dashboard'));
-const NewSale = lazy(() => import('./pages/NewSale'));
-const Sales = lazy(() => import('./pages/Sales'));
-const SaleDetail = lazy(() => import('./pages/SaleDetail'));
-const Installments = lazy(() => import('./pages/Installments'));
-const Registrations = lazy(() => import('./pages/Registrations'));
-const WarrantyClaims = lazy(() => import('./pages/WarrantyClaims'));
-const Stock = lazy(() => import('./pages/Stock'));
-const UnitDetail = lazy(() => import('./pages/UnitDetail'));
-const Purchases = lazy(() => import('./pages/Purchases'));
-const NewPurchase = lazy(() => import('./pages/NewPurchase'));
-const PurchaseDetail = lazy(() => import('./pages/PurchaseDetail'));
-const Customers = lazy(() => import('./pages/Customers'));
-const CustomerDetail = lazy(() => import('./pages/CustomerDetail'));
-const Suppliers = lazy(() => import('./pages/Suppliers'));
-const SupplierDetail = lazy(() => import('./pages/SupplierDetail'));
-const Expenses = lazy(() => import('./pages/Expenses'));
-const Reports = lazy(() => import('./pages/Reports'));
-const ImportData = lazy(() => import('./pages/ImportData'));
-const ActivityLog = lazy(() => import('./pages/ActivityLog'));
-const Settings = lazy(() => import('./pages/Settings'));
+const pages = {
+  Dashboard: () => import('./pages/Dashboard'),
+  NewSale: () => import('./pages/NewSale'),
+  Sales: () => import('./pages/Sales'),
+  SaleDetail: () => import('./pages/SaleDetail'),
+  Installments: () => import('./pages/Installments'),
+  Registrations: () => import('./pages/Registrations'),
+  WarrantyClaims: () => import('./pages/WarrantyClaims'),
+  Stock: () => import('./pages/Stock'),
+  UnitDetail: () => import('./pages/UnitDetail'),
+  Purchases: () => import('./pages/Purchases'),
+  NewPurchase: () => import('./pages/NewPurchase'),
+  PurchaseDetail: () => import('./pages/PurchaseDetail'),
+  Customers: () => import('./pages/Customers'),
+  CustomerDetail: () => import('./pages/CustomerDetail'),
+  Suppliers: () => import('./pages/Suppliers'),
+  SupplierDetail: () => import('./pages/SupplierDetail'),
+  Expenses: () => import('./pages/Expenses'),
+  Reports: () => import('./pages/Reports'),
+  ImportData: () => import('./pages/ImportData'),
+  ActivityLog: () => import('./pages/ActivityLog'),
+  Settings: () => import('./pages/Settings'),
+};
+const Dashboard = lazy(pages.Dashboard);
+const NewSale = lazy(pages.NewSale);
+const Sales = lazy(pages.Sales);
+const SaleDetail = lazy(pages.SaleDetail);
+const Installments = lazy(pages.Installments);
+const Registrations = lazy(pages.Registrations);
+const WarrantyClaims = lazy(pages.WarrantyClaims);
+const Stock = lazy(pages.Stock);
+const UnitDetail = lazy(pages.UnitDetail);
+const Purchases = lazy(pages.Purchases);
+const NewPurchase = lazy(pages.NewPurchase);
+const PurchaseDetail = lazy(pages.PurchaseDetail);
+const Customers = lazy(pages.Customers);
+const CustomerDetail = lazy(pages.CustomerDetail);
+const Suppliers = lazy(pages.Suppliers);
+const SupplierDetail = lazy(pages.SupplierDetail);
+const Expenses = lazy(pages.Expenses);
+const Reports = lazy(pages.Reports);
+const ImportData = lazy(pages.ImportData);
+const ActivityLog = lazy(pages.ActivityLog);
+const Settings = lazy(pages.Settings);
+
+/**
+ * Once the first screen is up, the other pages are fetched quietly in the background (most used
+ * first), so opening any of them afterwards is instant instead of waiting for a download.
+ */
+function usePreloadPages(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    let cancelled = false;
+    const idle = (fn: () => void) => {
+      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(fn, { timeout: 3000 });
+      else setTimeout(fn, 300);
+    };
+    const queue = Object.values(pages);
+    const next = () => {
+      const load = queue.shift();
+      if (cancelled || !load) return;
+      idle(() => {
+        if (cancelled) return;
+        void load().catch(() => undefined).finally(next);
+      });
+    };
+    const start = window.setTimeout(next, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(start);
+    };
+  }, [enabled]);
+}
 
 const queryClient = new QueryClient();
 
@@ -64,6 +117,7 @@ function Protected({ children, allow }: { children: React.ReactNode; allow?: key
 
 function AppRoutes() {
   const { user } = useAuth();
+  usePreloadPages(!!user);
   const p = (el: React.ReactNode, allow?: keyof Permissions) => <Protected allow={allow}>{el}</Protected>;
   return (
     <Routes>

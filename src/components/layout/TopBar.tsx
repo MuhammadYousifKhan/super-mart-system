@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { formatDistanceToNow } from 'date-fns';
 import {
@@ -28,16 +29,16 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useAuth } from '@/contexts/useAuth';
-import { useShowroom } from '@/contexts/useShowroom';
+import { useShowroom, useShowroomSync } from '@/contexts/useShowroom';
 import { useTheme } from '@/contexts/ThemeContext';
 import type { SyncState } from '@/contexts/ShowroomContext';
 import { ROLE_LABEL } from '@/lib/showroom/permissions';
 import { UnitScanInput } from '@/components/showroom/UnitScanInput';
 import { cn } from '@/lib/utils';
 
-export function TopBar({ onMenu }: { onMenu: () => void }) {
+export const TopBar = memo(function TopBar({ onMenu }: { onMenu: () => void }) {
   const { user, logout, can } = useAuth();
-  const { sync, syncNow, branches, branchId } = useShowroom();
+  const { branches, branchId } = useShowroom();
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -52,7 +53,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
   const branchName = branches.length > 1 ? branches.find((b) => b.id === branchId)?.name : undefined;
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-3 border-b bg-card/85 px-4 backdrop-blur-md md:px-6">
+    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-3 border-b bg-card px-4 md:px-6">
       <Button variant="ghost" size="icon" className="lg:hidden" onClick={onMenu} aria-label="Open menu">
         <Menu className="h-5 w-5" />
       </Button>
@@ -67,7 +68,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
       </div>
 
       <div className="ml-auto flex items-center gap-1.5 md:gap-2">
-        <SyncPill status={sync} onSync={() => void syncNow()} />
+        <SyncStatus />
         {can.sell && pathname !== '/sale' && pathname !== '/dashboard' && (
           <Button size="sm" className="hidden h-9 sm:inline-flex" onClick={() => navigate('/sale')}>
             <Plus className="h-4 w-4" /> New sale
@@ -119,6 +120,12 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
       </div>
     </header>
   );
+});
+
+/** Reads the sync status itself, so the top bar is not re-drawn every time a sync starts or ends. */
+function SyncStatus() {
+  const { sync, syncNow } = useShowroomSync();
+  return <SyncPill status={sync} onSync={() => void syncNow()} />;
 }
 
 /** Where cloud sync stands, with details and "Sync now". */

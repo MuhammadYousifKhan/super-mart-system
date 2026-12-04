@@ -2,13 +2,64 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(
-  ({ className, ...props }, ref) => (
+/**
+ * Tables turn into stacked cards on phones (see .rtable in index.css): every cell gets the text of
+ * its column header as data-label, so nothing is hidden behind a sideways scroll.
+ */
+function labelCells(table: HTMLTableElement) {
+  const heads = Array.from(table.querySelectorAll("thead tr:last-child > th"));
+  if (!heads.length) return;
+  const labels: string[] = [];
+  heads.forEach((h) => {
+    const span = (h as HTMLTableCellElement).colSpan || 1;
+    for (let i = 0; i < span; i++) labels.push((h.textContent || "").trim());
+  });
+  table.querySelectorAll("tbody > tr").forEach((tr) => {
+    let col = 0;
+    Array.from(tr.children).forEach((c) => {
+      const cell = c as HTMLTableCellElement;
+      const label = cell.colSpan > 1 ? "" : labels[col] || "";
+      if (cell.dataset.label !== label) {
+        if (label) cell.dataset.label = label;
+        else delete cell.dataset.label;
+      }
+      col += cell.colSpan || 1;
+    });
+  });
+}
+
+const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(({ className, ...props }, ref) => {
+  const inner = React.useRef<HTMLTableElement | null>(null);
+  React.useEffect(() => {
+    const el = inner.current;
+    if (!el) return;
+    let raf = 0;
+    const run = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => labelCells(el));
+    };
+    run();
+    const mo = new MutationObserver(run);
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => {
+      mo.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+  return (
     <div className="relative w-full overflow-auto rounded-[inherit]">
-      <table ref={ref} className={cn("w-full caption-bottom text-sm", className)} {...props} />
+      <table
+        ref={(node) => {
+          inner.current = node;
+          if (typeof ref === "function") ref(node);
+          else if (ref) (ref as React.MutableRefObject<HTMLTableElement | null>).current = node;
+        }}
+        className={cn("rtable w-full caption-bottom text-sm", className)}
+        {...props}
+      />
     </div>
-  ),
-);
+  );
+});
 Table.displayName = "Table";
 
 const TableHeader = React.forwardRef<HTMLTableSectionElement, React.HTMLAttributes<HTMLTableSectionElement>>(

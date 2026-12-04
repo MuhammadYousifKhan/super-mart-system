@@ -14,6 +14,7 @@ import {
   printReport,
   type ReportColumn,
 } from '@/lib/reportExport';
+import { useShowMore } from '@/components/showroom/showMore';
 
 interface ReportTableProps<T> {
   title: string;
@@ -61,6 +62,8 @@ export function ReportTable<T>({
 }: ReportTableProps<T>) {
   const { settings } = useShowroom();
   const numeric = (c: ReportColumn<T>) => isNumericFormat(c.format);
+  // Only what is drawn is limited: Excel, CSV, print and the totals row use every row.
+  const { visible, more } = useShowMore(rows);
 
   const exportXlsx = async () => {
     const sheet: Cell[][] = [columns.map((c) => c.header)];
@@ -136,7 +139,7 @@ export function ReportTable<T>({
                   </TableCell>
                 </TableRow>
               ) : (
-                rows.map((row) => (
+                visible.map((row) => (
                   <TableRow
                     key={rowKey(row)}
                     className={cn(onRowClick && 'cursor-pointer', rowClassName?.(row))}
@@ -163,6 +166,7 @@ export function ReportTable<T>({
               </TableFooter>
             )}
           </Table>
+          {more}
         </div>
       </CardContent>
     </Card>

@@ -1212,7 +1212,7 @@ create or replace function public.showroom_schema_version()
 returns integer
 language sql
 stable
-as $$ select 1 $$;
+as $$ select 2 $$;
 
 notify pgrst, 'reload schema';
 
