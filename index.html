@@ -12,10 +12,30 @@
     <meta property="og:type" content="website" />
 
     <meta name="twitter:card" content="summary_large_image" />
+
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Painted before the app loads (and replaced by it): the right theme straight away, no blank or white window. -->
+      <div id="boot" style="position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #f6f7f9">
+        <svg width="30" height="30" viewBox="0 0 30 30" fill="none" stroke-width="3">
+          <circle cx="15" cy="15" r="12" stroke="#7882961f" />
+          <path d="M15 3a12 12 0 0 1 12 12" stroke="#2563eb" stroke-linecap="round">
+            <animateTransform attributeName="transform" type="rotate" from="0 15 15" to="360 15 15" dur="0.7s" repeatCount="indefinite" />
+          </path>
+        </svg>
+      </div>
+    </div>
+    <script>
+      try {
+        var t = localStorage.getItem('theme');
+        if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+          document.getElementById('boot').style.background = '#0a0d15';
+        }
+      } catch (e) {}
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

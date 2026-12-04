@@ -5,19 +5,27 @@ export const round0 = (n: number) => Math.round(Number(n) || 0);
 
 const NBSP = String.fromCharCode(160);
 
+// Formatters are built once: toLocaleString with options builds a new one on every call, which
+// made a table of amounts the slowest thing on the screen.
+const WHOLE = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+const PAISA = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const BY_DECIMALS = new Map<number, Intl.NumberFormat>();
+
 /** Rs 275,000 (no decimals unless the amount has paisa). A no-break space keeps "Rs" with the number. */
 export function rs(amount: number | undefined | null): string {
   const n = Number(amount) || 0;
   const hasFraction = Math.abs(n - Math.round(n)) > 0.004;
-  return `Rs${NBSP}${n.toLocaleString('en-PK', {
-    minimumFractionDigits: hasFraction ? 2 : 0,
-    maximumFractionDigits: hasFraction ? 2 : 0,
-  })}`;
+  return `Rs${NBSP}${(hasFraction ? PAISA : WHOLE).format(n)}`;
 }
 
 /** 275,000 (no currency). */
 export function num(n: number | undefined | null, decimals = 0): string {
-  return (Number(n) || 0).toLocaleString('en-PK', { maximumFractionDigits: decimals });
+  let f = BY_DECIMALS.get(decimals);
+  if (!f) {
+    f = new Intl.NumberFormat('en-PK', { maximumFractionDigits: decimals });
+    BY_DECIMALS.set(decimals, f);
+  }
+  return f.format(Number(n) || 0);
 }
 
 export function newId(): string {
@@ -27,17 +35,40 @@ export function newId(): string {
 
 export const nowIso = () => new Date().toISOString();
 
+const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const plainYear = (d: Date) => d.getFullYear() >= 1000 && d.getFullYear() <= 9999;
+
+/** YYYY-MM-DD of a date, in local time. */
+function ymd(d: Date): string {
+  if (!plainYear(d)) return format(d, 'yyyy-MM-dd');
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** The same dates are formatted again and again (every balance run, every table row): remember them. */
+function remember(cache: Map<string, string>, key: string, value: string): string {
+  if (cache.size > 100000) cache.clear();
+  cache.set(key, value);
+  return value;
+}
+const dayCache = new Map<string, string>();
+const dateCache = new Map<string, string>();
+const dateTimeCache = new Map<string, string>();
+
 /** Today as YYYY-MM-DD in local time. */
 export function todayStr(d: Date = new Date()): string {
-  return format(d, 'yyyy-MM-dd');
+  return ymd(d);
 }
 
 /** YYYY-MM-DD of an ISO date-time, in local time. */
 export function dayOf(iso: string | undefined): string {
   if (!iso) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  if (iso.length === 10 && DAY_ONLY.test(iso)) return iso;
+  const hit = dayCache.get(iso);
+  if (hit !== undefined) return hit;
   const d = new Date(iso);
-  return isValid(d) ? format(d, 'yyyy-MM-dd') : '';
+  return remember(dayCache, iso, isValid(d) ? ymd(d) : '');
 }
 
 /** A local date (YYYY-MM-DD) parsed as local midnight. */
@@ -49,15 +80,24 @@ export function parseDay(day: string): Date {
 /** 03 Dec 2026 */
 export function fmtDate(value: string | undefined | null): string {
   if (!value) return '-';
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(value) ? parseDay(value) : parseISO(value);
-  return isValid(d) ? format(d, 'dd MMM yyyy') : '-';
+  const hit = dateCache.get(value);
+  if (hit !== undefined) return hit;
+  const d = DAY_ONLY.test(value) ? parseDay(value) : parseISO(value);
+  const text = !isValid(d)
+    ? '-'
+    : plainYear(d)
+      ? `${pad2(d.getDate())} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`
+      : format(d, 'dd MMM yyyy');
+  return remember(dateCache, value, text);
 }
 
 /** 03 Dec 2026, 04:15 PM */
 export function fmtDateTime(value: string | undefined | null): string {
   if (!value) return '-';
+  const hit = dateTimeCache.get(value);
+  if (hit !== undefined) return hit;
   const d = parseISO(value);
-  return isValid(d) ? format(d, 'dd MMM yyyy, hh:mm a') : '-';
+  return remember(dateTimeCache, value, isValid(d) ? format(d, 'dd MMM yyyy, hh:mm a') : '-');
 }
 
 /** A date chosen in a form (YYYY-MM-DD) as an ISO date-time: today keeps the current time. */

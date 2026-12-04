@@ -16,6 +16,7 @@ import { revenueDate } from '@/lib/showroom/derive';
 import { dayOf, fmtDate, rs, todayStr } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { Registration, RegistrationStatus } from '@/types/showroom';
+import { useShowMore } from '@/components/showroom/showMore';
 
 const STATUSES: RegistrationStatus[] = ['pending', 'applied', 'received', 'handed'];
 const NEXT: Partial<Record<RegistrationStatus, RegistrationStatus>> = { pending: 'applied', applied: 'received', received: 'handed' };
@@ -72,6 +73,7 @@ export default function Registrations() {
     }
   };
 
+  const { visible, more } = useShowMore(shown);
   return (
     <Page>
       <PageHeader
@@ -119,7 +121,7 @@ export default function Registrations() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {shown.map(({ r, sale, customer, unit, model, returned }) => {
+              {visible.map(({ r, sale, customer, unit, model, returned }) => {
                 const saleDay = sale ? dayOf(revenueDate(sale)) : '';
                 const age = r.status === 'handed' ? daysSince(saleDay, r.handedDate || todayStr()) : daysSince(saleDay);
                 return (
@@ -188,6 +190,7 @@ export default function Registrations() {
               })}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
 

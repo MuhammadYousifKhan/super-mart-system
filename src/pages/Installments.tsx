@@ -18,6 +18,7 @@ import { fillTemplate, openWhatsApp } from '@/lib/showroom/messaging';
 import { printReport, type ReportColumn } from '@/lib/reportExport';
 import { cn } from '@/lib/utils';
 import type { Customer, Installment, Sale } from '@/types/showroom';
+import { ShowMore } from '@/components/showroom/showMore';
 
 interface InstRow {
   inst: Installment;
@@ -185,6 +186,8 @@ export default function Installments() {
     rows.length === 0 ? (
       <EmptyState icon={<CalendarClock className="h-8 w-8" />} title={emptyTitle} />
     ) : (
+      <ShowMore rows={rows}>
+        {(visible, more) => (
       <div className="overflow-x-auto rounded-lg border bg-card">
         <Table>
           <TableHeader>
@@ -203,7 +206,7 @@ export default function Installments() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => (
+            {visible.map((r) => (
               <TableRow key={r.inst.id}>
                 <TableCell className="whitespace-nowrap">
                   {r.customer ? (
@@ -258,7 +261,10 @@ export default function Installments() {
             ))}
           </TableBody>
         </Table>
+        {more}
       </div>
+        )}
+      </ShowMore>
     );
 
   const printButton = (title: string, rows: InstRow[]) => (

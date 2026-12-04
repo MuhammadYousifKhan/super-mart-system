@@ -10,6 +10,7 @@ import { daysSince, supplierInvoiceDues } from '@/components/showroom/parties/pa
 import { useShowroom } from '@/contexts/useShowroom';
 import { fmtDate, rs } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
+import { useShowMore } from '@/components/showroom/showMore';
 
 export default function Suppliers() {
   const { data, derived } = useShowroom();
@@ -53,6 +54,7 @@ export default function Suppliers() {
       .sort((a, b) => b.balance - a.balance || a.s.name.localeCompare(b.s.name));
   }, [rows, q]);
 
+  const { visible, more } = useShowMore(shown);
   return (
     <Page>
       <PageHeader
@@ -100,7 +102,7 @@ export default function Suppliers() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {shown.map(({ s, balance, lastInvoice, oldestUnpaidDays, invoiceCount }) => (
+              {visible.map(({ s, balance, lastInvoice, oldestUnpaidDays, invoiceCount }) => (
                 <TableRow key={s.id} className="cursor-pointer" onClick={() => navigate(`/suppliers/${s.id}`)}>
                   <TableCell>
                     <div className="font-medium">
@@ -123,6 +125,7 @@ export default function Suppliers() {
               ))}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
 

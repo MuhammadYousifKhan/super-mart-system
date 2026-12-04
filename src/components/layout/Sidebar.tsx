@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   Banknote,
@@ -19,7 +20,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/useAuth';
-import { useShowroom } from '@/contexts/useShowroom';
+import { useShowroom, useShowroomSync } from '@/contexts/useShowroom';
 import type { Permissions } from '@/lib/showroom/permissions';
 import { cn } from '@/lib/utils';
 import appIcon from '@/assets/scooter-icon.svg';
@@ -77,15 +78,19 @@ const NAV: Array<{ title?: string; items: NavItem[] }> = [
 ];
 
 /** Ink-navy navigation rail. On phones it slides in from the left. */
-export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
+export const Sidebar = memo(function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { can } = useAuth();
-  const { settings, derived, data, branches, branchId, sync } = useShowroom();
+  const { settings, derived, data, branches, branchId } = useShowroom();
 
-  const overdue = data.installments.filter((i) => !i.isDeleted && derived.instFin.get(i.id)?.state === 'overdue').length;
-  const pendingRegs = data.registrations.filter(
-    (r) => !r.isDeleted && r.status !== 'handed' && derived.saleById.get(r.saleId)?.status !== 'returned'
-  ).length;
-  const openClaimCount = data.warranty_claims.filter((c) => !c.isDeleted && c.status !== 'closed').length;
+  const overdue = useMemo(
+    () => data.installments.filter((i) => !i.isDeleted && derived.instFin.get(i.id)?.state === 'overdue').length,
+    [data.installments, derived]
+  );
+  const pendingRegs = useMemo(
+    () => data.registrations.filter((r) => !r.isDeleted && r.status !== 'handed' && derived.saleById.get(r.saleId)?.status !== 'returned').length,
+    [data.registrations, derived]
+  );
+  const openClaimCount = useMemo(() => data.warranty_claims.filter((c) => !c.isDeleted && c.status !== 'closed').length, [data.warranty_claims]);
   const badge = (b?: NavItem['badge']) => (b === 'overdue' ? overdue : b === 'registrations' ? pendingRegs : b === 'claims' ? openClaimCount : 0);
   const branchName = branches.find((b) => b.id === branchId)?.name;
 
@@ -170,20 +175,28 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
 
         {/* Footer */}
         <div className="shrink-0 border-t border-sidebar-border px-5 py-3.5">
-          <div className="flex items-center gap-2 text-xs text-sidebar-muted">
-            <span
-              className={cn(
-                'h-1.5 w-1.5 rounded-full',
-                sync.mode === 'local' ? 'bg-slate-400' : sync.live ? 'bg-emerald-400' : sync.online ? 'bg-sky-400' : 'bg-amber-400'
-              )}
-            />
-            <span className="truncate">
-              {sync.mode === 'local' ? 'Data on this device' : sync.live ? 'Cloud · live' : sync.online ? 'Cloud connected' : 'Offline · saving locally'}
-            </span>
-            <span className="ml-auto text-sidebar-muted/60">v2.0</span>
-          </div>
+          <SyncFooter />
         </div>
       </aside>
     </>
+  );
+});
+
+/** Connection line at the foot of the menu. Reads the sync status itself, so the menu is not re-drawn with it. */
+function SyncFooter() {
+  const { sync } = useShowroomSync();
+  return (
+    <div className="flex items-center gap-2 text-xs text-sidebar-muted">
+      <span
+        className={cn(
+          'h-1.5 w-1.5 rounded-full',
+          sync.mode === 'local' ? 'bg-slate-400' : sync.live ? 'bg-emerald-400' : sync.online ? 'bg-sky-400' : 'bg-amber-400'
+        )}
+      />
+      <span className="truncate">
+        {sync.mode === 'local' ? 'Data on this device' : sync.live ? 'Cloud · live' : sync.online ? 'Cloud connected' : 'Offline · saving locally'}
+      </span>
+      <span className="ml-auto text-sidebar-muted/60">v2.0</span>
+    </div>
   );
 }

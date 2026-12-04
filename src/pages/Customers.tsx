@@ -12,6 +12,7 @@ import { WALK_IN_CUSTOMER_ID } from '@/data/defaults';
 import { isDelivered } from '@/lib/showroom/derive';
 import { fmtDate, rs } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
+import { useShowMore } from '@/components/showroom/showMore';
 
 type Filter = 'all' | 'owe' | 'credit' | 'overdue';
 
@@ -83,6 +84,7 @@ export default function Customers() {
       .sort((a, b) => (filter === 'owe' || filter === 'overdue' ? b.balance - a.balance : a.c.name.localeCompare(b.c.name)));
   }, [rows, q, filter]);
 
+  const { visible, more } = useShowMore(shown);
   return (
     <Page>
       <PageHeader
@@ -143,7 +145,7 @@ export default function Customers() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {shown.map(({ c, balance, scooters, lastPayment, overdue }) => (
+              {visible.map(({ c, balance, scooters, lastPayment, overdue }) => (
                 <TableRow key={c.id} className="cursor-pointer" onClick={() => navigate(`/customers/${c.id}`)}>
                   <TableCell>
                     <div className="font-medium">
@@ -166,6 +168,7 @@ export default function Customers() {
               ))}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
 

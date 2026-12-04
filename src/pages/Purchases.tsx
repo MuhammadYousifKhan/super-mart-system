@@ -16,6 +16,7 @@ import { UnitScanInput } from '@/components/showroom/UnitScanInput';
 import { fmtDate, rs, round2, todayStr } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { PurchaseReturnPartLine, ScooterUnit } from '@/types/showroom';
+import { useShowMore } from '@/components/showroom/showMore';
 
 const ANY = '__any__';
 
@@ -99,6 +100,7 @@ function InvoicesTab() {
   const thisMonth = data.purchase_invoices.filter((p) => !p.isDeleted && p.status === 'posted' && p.date >= month);
   const payable = [...derived.supplierBalance.values()].reduce((s, b) => s + Math.max(0, b), 0);
 
+  const { visible, more } = useShowMore(rows);
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -170,7 +172,7 @@ function InvoicesTab() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((p) => (
+              {visible.map((p) => (
                 <TableRow key={p.id} className={cn('cursor-pointer', p.status === 'cancelled' && 'text-muted-foreground')} onClick={() => navigate(`/purchases/${p.id}`)}>
                   <TableCell className="font-mono text-xs">{p.number}</TableCell>
                   <TableCell>{fmtDate(p.date)}</TableCell>
@@ -210,6 +212,7 @@ function InvoicesTab() {
               </TableRow>
             </TableFooter>
           </Table>
+          {more}
         </div>
       )}
     </div>
@@ -222,6 +225,7 @@ function ReturnsTab() {
   const [open, setOpen] = useState(false);
   const rows = data.purchase_returns.filter((r) => !r.isDeleted).sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
 
+  const { visible, more } = useShowMore(rows);
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -248,7 +252,7 @@ function ReturnsTab() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((r) => (
+              {visible.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-mono text-xs">{r.number}</TableCell>
                   <TableCell>{fmtDate(r.date)}</TableCell>
@@ -276,6 +280,7 @@ function ReturnsTab() {
               ))}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
       <PurchaseReturnDialog open={open} onOpenChange={setOpen} />

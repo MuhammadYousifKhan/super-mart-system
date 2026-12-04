@@ -42,18 +42,31 @@ export function AttachmentsPanel({
   const inputRef = useRef<HTMLInputElement>(null);
   const kindRef = useRef<AttachmentKind>(kinds[0]);
 
+  /** The copy on this device: instant, and all that is needed after adding or removing here. */
   const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      setItems(await loadAttachments(ownerType, ownerId));
-    } finally {
-      setLoading(false);
-    }
+    setItems(await loadAttachments(ownerType, ownerId, { localOnly: true }));
   }, [loadAttachments, ownerType, ownerId]);
 
+  // Photos saved on this device show at once; anything added on another device follows from the cloud.
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    let cancelled = false;
+    setLoading(true);
+    (async () => {
+      const local = await loadAttachments(ownerType, ownerId, { localOnly: true });
+      if (cancelled) return;
+      setItems(local);
+      if (local.length) setLoading(false);
+      const all = await loadAttachments(ownerType, ownerId);
+      if (!cancelled) setItems(all);
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAttachments, ownerType, ownerId]);
 
   const onFiles = async (files: FileList | null) => {
     if (!files?.length) return;
