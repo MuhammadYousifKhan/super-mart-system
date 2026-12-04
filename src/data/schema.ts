@@ -479,4 +479,4 @@ export function toColumn(field: string): string {
 }
 
 /** Bump when SHOWROOM_SETUP.sql changes in a way the app depends on. */
-export const SHOWROOM_SCHEMA_VERSION = 1;
+export const SHOWROOM_SCHEMA_VERSION = 2;
