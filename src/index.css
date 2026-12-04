@@ -204,3 +204,40 @@
     text-wrap: balance;
   }
 }
+
+/* Phones: tables become stacked cards. Cells are labelled by ui/table.tsx (data-label).
+   Put data-scroll-tables on a wrapper to keep a dense table as a sideways-scrolling grid. */
+@media (max-width: 767px) {
+  .rtable:not([data-scroll-tables] .rtable) { display: block; }
+  .rtable:not([data-scroll-tables] .rtable) thead { display: none; }
+  .rtable:not([data-scroll-tables] .rtable) tbody,
+  .rtable:not([data-scroll-tables] .rtable) tfoot { display: block; }
+  .rtable:not([data-scroll-tables] .rtable) tr {
+    display: block;
+    padding: 0.5rem 0.25rem;
+    border-bottom: 1px solid hsl(var(--border));
+  }
+  .rtable:not([data-scroll-tables] .rtable) tbody tr:last-child { border-bottom: 0; }
+  .rtable:not([data-scroll-tables] .rtable) td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.3rem 0.75rem;
+    text-align: right;
+    min-height: 0;
+    border: 0;
+  }
+  .rtable:not([data-scroll-tables] .rtable) td[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    max-width: 42%;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 600;
+    color: hsl(var(--muted-foreground));
+  }
+  .rtable:not([data-scroll-tables] .rtable) td:not([data-label]) { justify-content: flex-end; flex-wrap: wrap; }
+  .rtable:not([data-scroll-tables] .rtable) td[colspan] { display: block; text-align: center; }
+  .rtable:not([data-scroll-tables] .rtable) td > * { min-width: 0; }
+}

@@ -175,7 +175,7 @@ export default function Reports() {
           ))}
         </nav>
 
-        <div className="min-w-0 flex-1 space-y-4">
+        <div data-scroll-tables className="min-w-0 flex-1 space-y-4">
           {(current.range || (current.branch && multiBranch)) && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3">
               {current.range && (
