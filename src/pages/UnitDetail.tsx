@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Bike, Pencil, QrCode, ShoppingCart } from 'lucide-react';
+import { ArrowLeft, Bike, Pencil, QrCode, ShieldCheck, ShoppingCart } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
 import { AttachmentsPanel } from '@/components/showroom/AttachmentsPanel';
-import { EmptyState, Page, PageHeader, SaleStatusBadge, UnitStatusBadge } from '@/components/showroom/common';
+import { ClaimStatusBadge, EmptyState, Page, PageHeader, SaleStatusBadge, UnitStatusBadge } from '@/components/showroom/common';
 import { ReceiptPrintButton } from '@/components/showroom/printing';
 import { QrStickerDialog } from '@/components/showroom/stock/QrStickerDialog';
 import { UnitEditDialog } from '@/components/showroom/stock/UnitEditDialog';
@@ -68,6 +68,7 @@ export default function UnitDetail() {
   const delivered = currentSale && (currentSale.status === 'open' || currentSale.status === 'paid');
   const warrantyStart = delivered ? dayOf(currentSale.deliveredAt || currentSale.date) : undefined;
   const branch = derived.branchById.get(unit.branchId);
+  const claims = data.warranty_claims.filter((c) => !c.isDeleted && c.unitId === unit.id).sort((a, b) => b.date.localeCompare(a.date));
   const saleIds = new Set(sales.map((s) => s.id));
   const activity = data.audit_log
     .filter((a) => a.recordId === unit.id || saleIds.has(a.recordId) || (invoice && a.recordId === invoice.id))
@@ -92,6 +93,11 @@ export default function UnitDetail() {
             <Button variant="outline" size="sm" onClick={() => setStickers(true)}>
               <QrCode className="mr-1.5 h-4 w-4" /> QR sticker
             </Button>
+            {can.warrantyClaims && delivered && !unit.isDeleted && (
+              <Button variant="outline" size="sm" onClick={() => navigate(`/warranty?unit=${unit.id}`)}>
+                <ShieldCheck className="mr-1.5 h-4 w-4" /> Warranty claim
+              </Button>
+            )}
             {can.editUnit && !unit.isDeleted && (
               <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                 <Pencil className="mr-1.5 h-4 w-4" /> Edit
@@ -385,6 +391,21 @@ export default function UnitDetail() {
               </Table>
             )}
             {warrantyStart && <p className="mt-2 text-xs text-muted-foreground">Warranty started on delivery, {fmtDate(warrantyStart)}.</p>}
+            {claims.length > 0 && (
+              <div className="mt-4 border-t pt-3">
+                <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Warranty claims</p>
+                <div className="space-y-1.5">
+                  {claims.map((c) => (
+                    <Link key={c.id} to="/warranty" className="flex items-center justify-between gap-3 rounded-md border px-3 py-1.5 text-sm hover:bg-muted">
+                      <span>
+                        <span className="font-mono text-xs">{c.number}</span> · {c.part} · {fmtDate(c.date)}
+                      </span>
+                      <ClaimStatusBadge status={c.status} />
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 

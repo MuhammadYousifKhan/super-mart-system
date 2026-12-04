@@ -35,6 +35,8 @@ export function permissionsFor(role: Role | undefined) {
     importData: is(role, 'admin', 'manager'),
     viewReports: is(role, 'admin', 'manager', 'salesperson'),
     viewActivityLog: is(role, 'admin'),
+    /** Receive a scooter for a warranty claim and move it along. */
+    warrantyClaims: is(role, 'admin', 'manager', 'salesperson'),
     manageSettings: is(role, 'admin'),
     manageUsers: is(role, 'admin'),
     manageBranches: is(role, 'admin'),

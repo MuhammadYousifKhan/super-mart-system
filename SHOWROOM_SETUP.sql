@@ -376,6 +376,7 @@ create table if not exists public."parts" (
   "unit_cost" numeric,
   "sale_price" numeric,
   "min_qty" numeric,
+  "warranty_months" numeric,
   "opening_qty" numeric,
   "notes" text,
   "is_active" boolean
@@ -390,6 +391,7 @@ alter table public."parts" add column if not exists "category" text;
 alter table public."parts" add column if not exists "unit_cost" numeric;
 alter table public."parts" add column if not exists "sale_price" numeric;
 alter table public."parts" add column if not exists "min_qty" numeric;
+alter table public."parts" add column if not exists "warranty_months" numeric;
 alter table public."parts" add column if not exists "opening_qty" numeric;
 alter table public."parts" add column if not exists "notes" text;
 alter table public."parts" add column if not exists "is_active" boolean;
@@ -842,6 +844,87 @@ create policy "showroom read registrations" on public."registrations" for select
 create policy "showroom insert registrations" on public."registrations" for insert to authenticated with check ((select private.is_staff()));
 create policy "showroom update registrations" on public."registrations" for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
 
+-- warranty_claims
+create table if not exists public."warranty_claims" (
+  "id" text primary key not null,
+  "created_at" timestamptz not null,
+  "updated_at" timestamptz not null,
+  "is_deleted" boolean,
+  "number" text not null,
+  "date" date not null,
+  "branch_id" text,
+  "user_id" text,
+  "user_name" text,
+  "unit_id" text,
+  "sale_id" text,
+  "customer_id" text,
+  "kind" text,
+  "part_id" text,
+  "qty" numeric,
+  "part" text,
+  "issue" text,
+  "odometer_km" numeric,
+  "in_warranty" boolean,
+  "coverage_note" text,
+  "accepted" boolean,
+  "status" text,
+  "supplier_id" text,
+  "supplier_ref" text,
+  "sent_to_supplier_date" date,
+  "resolution" text,
+  "resolution_notes" text,
+  "old_serial" text,
+  "new_serial" text,
+  "resolved_date" date,
+  "closed_date" date,
+  "notes" text
+);
+alter table public."warranty_claims" add column if not exists "created_at" timestamptz;
+alter table public."warranty_claims" add column if not exists "updated_at" timestamptz;
+alter table public."warranty_claims" add column if not exists "is_deleted" boolean;
+alter table public."warranty_claims" add column if not exists "number" text;
+alter table public."warranty_claims" add column if not exists "date" date;
+alter table public."warranty_claims" add column if not exists "branch_id" text;
+alter table public."warranty_claims" add column if not exists "user_id" text;
+alter table public."warranty_claims" add column if not exists "user_name" text;
+alter table public."warranty_claims" add column if not exists "unit_id" text;
+alter table public."warranty_claims" add column if not exists "sale_id" text;
+alter table public."warranty_claims" add column if not exists "customer_id" text;
+alter table public."warranty_claims" add column if not exists "kind" text;
+alter table public."warranty_claims" add column if not exists "part_id" text;
+alter table public."warranty_claims" add column if not exists "qty" numeric;
+alter table public."warranty_claims" add column if not exists "part" text;
+alter table public."warranty_claims" add column if not exists "issue" text;
+alter table public."warranty_claims" add column if not exists "odometer_km" numeric;
+alter table public."warranty_claims" add column if not exists "in_warranty" boolean;
+alter table public."warranty_claims" add column if not exists "coverage_note" text;
+alter table public."warranty_claims" add column if not exists "accepted" boolean;
+alter table public."warranty_claims" add column if not exists "status" text;
+alter table public."warranty_claims" add column if not exists "supplier_id" text;
+alter table public."warranty_claims" add column if not exists "supplier_ref" text;
+alter table public."warranty_claims" add column if not exists "sent_to_supplier_date" date;
+alter table public."warranty_claims" add column if not exists "resolution" text;
+alter table public."warranty_claims" add column if not exists "resolution_notes" text;
+alter table public."warranty_claims" add column if not exists "old_serial" text;
+alter table public."warranty_claims" add column if not exists "new_serial" text;
+alter table public."warranty_claims" add column if not exists "resolved_date" date;
+alter table public."warranty_claims" add column if not exists "closed_date" date;
+alter table public."warranty_claims" add column if not exists "notes" text;
+create index if not exists "warranty_claims_updated_at_idx" on public."warranty_claims" ("updated_at");
+create index if not exists "warranty_claims_status_idx" on public."warranty_claims" ("status");
+create index if not exists "warranty_claims_unit_id_idx" on public."warranty_claims" ("unit_id");
+drop trigger if exists "warranty_claims_touch" on public."warranty_claims";
+create trigger "warranty_claims_touch" before insert or update on public."warranty_claims" for each row execute function public.showroom_touch();
+alter table public."warranty_claims" enable row level security;
+drop policy if exists "showroom read warranty_claims" on public."warranty_claims";
+drop policy if exists "showroom write warranty_claims" on public."warranty_claims";
+drop policy if exists "showroom insert warranty_claims" on public."warranty_claims";
+drop policy if exists "showroom update warranty_claims" on public."warranty_claims";
+drop policy if exists "showroom delete warranty_claims" on public."warranty_claims";
+create policy "showroom read warranty_claims" on public."warranty_claims" for select to authenticated using ((select private.is_staff()));
+create policy "showroom insert warranty_claims" on public."warranty_claims" for insert to authenticated with check ((select private.is_staff()));
+create policy "showroom update warranty_claims" on public."warranty_claims" for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
+
 -- payments
 create table if not exists public."payments" (
   "id" text primary key not null,
@@ -1110,7 +1193,7 @@ declare
   t text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach t in array array['settings', 'branches', 'accounts', 'models', 'units', 'parts', 'part_adjustments', 'suppliers', 'customers', 'purchase_invoices', 'purchase_returns', 'sales', 'installments', 'trade_ins', 'registrations', 'payments', 'expenses', 'recurring_expenses', 'audit_log', 'messages'] loop
+    foreach t in array array['settings', 'branches', 'accounts', 'models', 'units', 'parts', 'part_adjustments', 'suppliers', 'customers', 'purchase_invoices', 'purchase_returns', 'sales', 'installments', 'trade_ins', 'registrations', 'warranty_claims', 'payments', 'expenses', 'recurring_expenses', 'audit_log', 'messages'] loop
       if not exists (
         select 1 from pg_publication_tables
         where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t

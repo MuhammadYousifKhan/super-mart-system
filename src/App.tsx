@@ -22,6 +22,7 @@ const Sales = lazy(() => import('./pages/Sales'));
 const SaleDetail = lazy(() => import('./pages/SaleDetail'));
 const Installments = lazy(() => import('./pages/Installments'));
 const Registrations = lazy(() => import('./pages/Registrations'));
+const WarrantyClaims = lazy(() => import('./pages/WarrantyClaims'));
 const Stock = lazy(() => import('./pages/Stock'));
 const UnitDetail = lazy(() => import('./pages/UnitDetail'));
 const Purchases = lazy(() => import('./pages/Purchases'));
@@ -74,6 +75,7 @@ function AppRoutes() {
       <Route path="/sales/:id" element={p(<SaleDetail />)} />
       <Route path="/installments" element={p(<Installments />)} />
       <Route path="/registrations" element={p(<Registrations />)} />
+      <Route path="/warranty" element={p(<WarrantyClaims />)} />
       <Route path="/stock" element={p(<Stock />)} />
       <Route path="/stock/units/:id" element={p(<UnitDetail />)} />
       <Route path="/purchases" element={p(<Purchases />, 'purchase')} />

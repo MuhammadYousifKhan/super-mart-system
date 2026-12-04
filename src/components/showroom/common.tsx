@@ -7,7 +7,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils';
 import type { InstallmentState } from '@/lib/showroom/derive';
 import { SALE_STATUS_LABEL, UNIT_STATUS_LABEL } from '@/lib/showroom/derive';
-import type { RegistrationStatus, SaleStatus, UnitStatus } from '@/types/showroom';
+import type { RegistrationStatus, SaleStatus, UnitStatus, WarrantyClaimStatus } from '@/types/showroom';
+import { CLAIM_STATUS_LABEL } from '@/lib/showroom/warranty';
 import { useShowroom } from '@/contexts/useShowroom';
 
 export function PageHeader({ title, subtitle, actions, icon }: { title: string; subtitle?: ReactNode; actions?: ReactNode; icon?: ReactNode }) {
@@ -165,6 +166,18 @@ export function RegistrationBadge({ status }: { status: RegistrationStatus }) {
   return (
     <StatusPill tone={REG_TONE[status]}>{REGISTRATION_LABEL[status]}</StatusPill>
   );
+}
+
+const CLAIM_TONE: Record<WarrantyClaimStatus, string> = {
+  received: 'bg-warning/10 text-warning',
+  with_supplier: 'bg-primary/10 text-primary',
+  resolved: 'bg-success/10 text-success',
+  rejected: 'bg-destructive/10 text-destructive',
+  closed: 'bg-muted text-muted-foreground',
+};
+
+export function ClaimStatusBadge({ status }: { status: WarrantyClaimStatus }) {
+  return <StatusPill tone={CLAIM_TONE[status]}>{CLAIM_STATUS_LABEL[status]}</StatusPill>;
 }
 
 export const ALL_BRANCHES = '__all__';

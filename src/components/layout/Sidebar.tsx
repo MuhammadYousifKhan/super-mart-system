@@ -11,6 +11,7 @@ import {
   Package,
   ReceiptText,
   Settings,
+  ShieldCheck,
   ShoppingCart,
   Truck,
   Users,
@@ -28,7 +29,7 @@ interface NavItem {
   icon: LucideIcon;
   label: string;
   allow?: keyof Permissions;
-  badge?: 'overdue' | 'registrations';
+  badge?: 'overdue' | 'registrations' | 'claims';
   end?: boolean;
 }
 
@@ -41,6 +42,7 @@ const NAV: Array<{ title?: string; items: NavItem[] }> = [
       { path: '/sales', icon: ReceiptText, label: 'Sales & bookings', end: true },
       { path: '/installments', icon: CalendarClock, label: 'Installments', badge: 'overdue' },
       { path: '/registrations', icon: FileText, label: 'Registrations', badge: 'registrations' },
+      { path: '/warranty', icon: ShieldCheck, label: 'Warranty claims', badge: 'claims' },
     ],
   },
   {
@@ -83,7 +85,8 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
   const pendingRegs = data.registrations.filter(
     (r) => !r.isDeleted && r.status !== 'handed' && derived.saleById.get(r.saleId)?.status !== 'returned'
   ).length;
-  const badge = (b?: NavItem['badge']) => (b === 'overdue' ? overdue : b === 'registrations' ? pendingRegs : 0);
+  const openClaimCount = data.warranty_claims.filter((c) => !c.isDeleted && c.status !== 'closed').length;
+  const badge = (b?: NavItem['badge']) => (b === 'overdue' ? overdue : b === 'registrations' ? pendingRegs : b === 'claims' ? openClaimCount : 0);
   const branchName = branches.find((b) => b.id === branchId)?.name;
 
   return (

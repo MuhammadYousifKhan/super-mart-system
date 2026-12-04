@@ -108,6 +108,7 @@ export function emptyData(): ShowroomData {
     installments: [],
     trade_ins: [],
     registrations: [],
+    warranty_claims: [],
     payments: [],
     expenses: [],
     recurring_expenses: [],

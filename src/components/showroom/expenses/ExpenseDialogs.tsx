@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bike, X } from 'lucide-react';
+import { Bike, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -40,11 +40,67 @@ function AccountSelect({ value, onChange }: { value: string; onChange: (v: strin
   );
 }
 
+const NEW_CATEGORY = '__new__';
+
+/** Category dropdown with an "Add new category" option that saves the category for everyone. */
 function CategorySelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { settings } = useShowroom();
+  const { settings, addExpenseCategory } = useShowroom();
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
   const options = settings.expenseCategories.includes(value) || !value ? settings.expenseCategories : [value, ...settings.expenseCategories];
+
+  const add = async () => {
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      const saved = await addExpenseCategory(name);
+      onChange(saved);
+      toast.success(`Category "${saved}" added`);
+      setName('');
+      setAdding(false);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (adding) {
+    return (
+      <div className="flex gap-2">
+        <Input
+          autoFocus
+          value={name}
+          maxLength={40}
+          placeholder="New category name"
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void add();
+            }
+            if (e.key === 'Escape') setAdding(false);
+          }}
+        />
+        <Button type="button" size="sm" onClick={() => void add()} disabled={busy || !name.trim()}>
+          Add
+        </Button>
+        <Button type="button" size="icon" variant="ghost" className="shrink-0" onClick={() => setAdding(false)} title="Cancel">
+          <X className="h-4 w-4" />
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select
+      value={value}
+      onValueChange={(v) => {
+        if (v === NEW_CATEGORY) setAdding(true);
+        else onChange(v);
+      }}
+    >
       <SelectTrigger>
         <SelectValue placeholder="Choose a category" />
       </SelectTrigger>
@@ -54,6 +110,11 @@ function CategorySelect({ value, onChange }: { value: string; onChange: (v: stri
             {c}
           </SelectItem>
         ))}
+        <SelectItem value={NEW_CATEGORY} className="font-medium text-primary">
+          <span className="flex items-center gap-1">
+            <Plus className="h-3.5 w-3.5" /> Add new category
+          </span>
+        </SelectItem>
       </SelectContent>
     </Select>
   );

@@ -154,6 +154,7 @@ export function PrintingTab() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="a4">A4 (laser / inkjet printer)</SelectItem>
+                  <SelectItem value="a5">A5 (half-size sheet)</SelectItem>
                   <SelectItem value="thermal80">80 mm thermal roll</SelectItem>
                 </SelectContent>
               </Select>
