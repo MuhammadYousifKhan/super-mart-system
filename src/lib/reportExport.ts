@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { format } from 'date-fns';
-import { escapeHtml as esc } from '@/lib/orderMath';
-import { parseLocalDate } from '@/lib/dates';
+import { parseDay } from '@/lib/showroom/format';
+import { esc } from '@/lib/showroom/print';
 
 export type CellFormat = 'money' | 'number' | 'percent' | 'date' | 'text';
 
@@ -15,7 +15,7 @@ export interface ReportColumn<T> {
 }
 
 export function formatMoney(amount: number): string {
-  return `PKR ${amount.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  return `Rs ${amount.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 }
 
 export function formatCell(fmt: CellFormat | undefined, value: string | number | null | undefined): string {
@@ -28,7 +28,9 @@ export function formatCell(fmt: CellFormat | undefined, value: string | number |
     case 'percent':
       return `${Number(value).toLocaleString('en-PK', { maximumFractionDigits: 1 })}%`;
     case 'date':
-      return format(parseLocalDate(String(value)), 'dd MMM yyyy');
+      return /^\d{4}-\d{2}-\d{2}$/.test(String(value))
+        ? format(parseDay(String(value)), 'dd MMM yyyy')
+        : format(new Date(String(value)), 'dd MMM yyyy');
     default:
       return String(value);
   }

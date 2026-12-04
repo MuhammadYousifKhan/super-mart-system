@@ -1,10 +1,4 @@
-import type { Order, OrderItem } from '@/types/pos';
-import {
-  buildReceiptBytes,
-  buildTestPageBytes,
-  type PaperColumns,
-  type ReceiptStoreSettings,
-} from '@/lib/escposReceipt';
+import { buildTestPageBytes, type PaperColumns } from '@/lib/escposReceipt';
 
 export interface ThermalPrinterConfig {
   /** Windows print queue name. Empty means direct printing is off. */
@@ -17,8 +11,8 @@ export interface InstalledPrinter {
   isDefault: boolean;
 }
 
-// Stored on this computer only: each till has its own printer.
-const STORAGE_KEY = 'pos.thermalPrinter';
+// Stored on this computer only: each counter has its own printer.
+const STORAGE_KEY = 'showroom.thermalPrinter';
 const DEFAULT_CONFIG: ThermalPrinterConfig = { printerName: '', columns: 48 };
 
 export function getThermalPrinterConfig(): ThermalPrinterConfig {
@@ -46,20 +40,21 @@ export function isThermalPrinterAvailable(): boolean {
   return typeof window !== 'undefined' && !!window.posPrinter;
 }
 
+/** Direct (no dialog) printing is set up on this PC. */
+export function isDirectPrintReady(): boolean {
+  return isThermalPrinterAvailable() && !!getThermalPrinterConfig().printerName;
+}
+
 export async function listInstalledPrinters(): Promise<InstalledPrinter[]> {
   if (!window.posPrinter) return [];
   return window.posPrinter.list();
 }
 
-/** Prints through the configured thermal printer. Throws if it isn't set up or the job fails. */
-export async function printReceiptDirect(
-  order: Order,
-  items: OrderItem[],
-  settings: ReceiptStoreSettings
-): Promise<void> {
+/** Sends ESC/POS bytes to the chosen thermal printer. Throws if it isn't set up or the job fails. */
+export async function printBytesDirect(bytes: Uint8Array): Promise<void> {
   const config = getThermalPrinterConfig();
   if (!window.posPrinter || !config.printerName) throw new Error('Thermal printer is not set up');
-  await window.posPrinter.print(config.printerName, buildReceiptBytes(order, items, settings, config.columns));
+  await window.posPrinter.print(config.printerName, bytes);
 }
 
 export async function printTestPage(storeName: string, config: ThermalPrinterConfig): Promise<void> {

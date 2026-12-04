@@ -1,271 +1,189 @@
-import { NavLink, useLocation } from 'react-router-dom';
-import { useAuth } from '@/contexts/useAuth';
-import { useStore } from '@/contexts/useStore';
-import { cn } from '@/lib/utils';
-import { useState, useEffect } from 'react';
+import { NavLink } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  ShoppingCart,
-  Package,
-  Truck,
+  Banknote,
   BarChart3,
+  Bike,
+  CalendarClock,
+  FileSpreadsheet,
+  FileText,
+  History,
+  LayoutDashboard,
+  Package,
+  ReceiptText,
   Settings,
-  LogOut,
-  Menu,
-  X,
+  ShieldCheck,
+  ShoppingCart,
+  Truck,
   Users,
-  Sun,
-  Moon,
-  CloudUpload,
-  CloudOff,
-  Cloud,
-  RefreshCw,
-  AlertTriangle,
-  FileBarChart,
+  X,
+  type LucideIcon,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { useTheme } from '@/contexts/ThemeContext';
-import appIcon from '@/assets/supermart-icon.svg';
-import { formatDistanceToNow } from 'date-fns';
+import { useAuth } from '@/contexts/useAuth';
+import { useShowroom } from '@/contexts/useShowroom';
+import type { Permissions } from '@/lib/showroom/permissions';
+import { cn } from '@/lib/utils';
+import appIcon from '@/assets/scooter-icon.svg';
 
-const adminNavItems = [
-  { path: '/pos', icon: ShoppingCart, label: 'POS Terminal' },
-  { path: '/inventory', icon: Package, label: 'Inventory' },
-  { path: '/customers', icon: Users, label: 'Customers' },
-  { path: '/suppliers', icon: Truck, label: 'Suppliers' },
-  { path: '/analytics', icon: BarChart3, label: 'Analytics' },
-  { path: '/reports', icon: FileBarChart, label: 'Reports' },
-  { path: '/settings', icon: Settings, label: 'Settings' },
+interface NavItem {
+  path: string;
+  icon: LucideIcon;
+  label: string;
+  allow?: keyof Permissions;
+  badge?: 'overdue' | 'registrations' | 'claims';
+  end?: boolean;
+}
+
+const NAV: Array<{ title?: string; items: NavItem[] }> = [
+  { items: [{ path: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' }] },
+  {
+    title: 'Sales',
+    items: [
+      { path: '/sale', icon: ShoppingCart, label: 'New sale / booking', allow: 'sell' },
+      { path: '/sales', icon: ReceiptText, label: 'Sales & bookings', end: true },
+      { path: '/installments', icon: CalendarClock, label: 'Installments', badge: 'overdue' },
+      { path: '/registrations', icon: FileText, label: 'Registrations', badge: 'registrations' },
+      { path: '/warranty', icon: ShieldCheck, label: 'Warranty claims', badge: 'claims' },
+    ],
+  },
+  {
+    title: 'Inventory',
+    items: [
+      { path: '/stock', icon: Bike, label: 'Stock', end: true },
+      { path: '/purchases', icon: Package, label: 'Purchases', allow: 'purchase', end: true },
+    ],
+  },
+  {
+    title: 'Parties',
+    items: [
+      { path: '/customers', icon: Users, label: 'Customers' },
+      { path: '/suppliers', icon: Truck, label: 'Suppliers', allow: 'purchase' },
+    ],
+  },
+  {
+    title: 'Finance',
+    items: [
+      { path: '/expenses', icon: Banknote, label: 'Expenses', allow: 'addExpense' },
+      { path: '/reports', icon: BarChart3, label: 'Reports', allow: 'viewReports' },
+    ],
+  },
+  {
+    title: 'System',
+    items: [
+      { path: '/import', icon: FileSpreadsheet, label: 'Excel import', allow: 'importData' },
+      { path: '/activity', icon: History, label: 'Activity log', allow: 'viewActivityLog' },
+      { path: '/settings', icon: Settings, label: 'Settings' },
+    ],
+  },
 ];
 
-const cashierNavItems = [
-  { path: '/pos', icon: ShoppingCart, label: 'POS Terminal' },
-  { path: '/inventory', icon: Package, label: 'Inventory' },
-  { path: '/customers', icon: Users, label: 'Customers' },
-  { path: '/suppliers', icon: Truck, label: 'Suppliers' },
-];
+/** Ink-navy navigation rail. On phones it slides in from the left. */
+export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { can } = useAuth();
+  const { settings, derived, data, branches, branchId, sync } = useShowroom();
 
-export function Sidebar() {
-  const { user, logout, isAdmin } = useAuth();
-  const { settings, manualSync, syncStatus } = useStore();
-  const { theme, toggle } = useTheme();
-  const location = useLocation();
-  const [isMobileOpen, setIsMobileOpen] = useState(false);
-
-  const navItems = isAdmin ? adminNavItems : cashierNavItems;
-
-  // Close sidebar when route changes on mobile
-  useEffect(() => {
-    setIsMobileOpen(false);
-  }, [location.pathname]);
-
-  // Close sidebar when clicking outside on mobile
-  useEffect(() => {
-    const handleResize = () => {
-      if (window.innerWidth >= 768) {
-        setIsMobileOpen(false);
-      }
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
+  const overdue = data.installments.filter((i) => !i.isDeleted && derived.instFin.get(i.id)?.state === 'overdue').length;
+  const pendingRegs = data.registrations.filter(
+    (r) => !r.isDeleted && r.status !== 'handed' && derived.saleById.get(r.saleId)?.status !== 'returned'
+  ).length;
+  const openClaimCount = data.warranty_claims.filter((c) => !c.isDeleted && c.status !== 'closed').length;
+  const badge = (b?: NavItem['badge']) => (b === 'overdue' ? overdue : b === 'registrations' ? pendingRegs : b === 'claims' ? openClaimCount : 0);
+  const branchName = branches.find((b) => b.id === branchId)?.name;
 
   return (
     <>
-      {/* Mobile Header Bar */}
-      <div className="md:hidden fixed top-0 left-0 right-0 z-50 glass-sidebar border-b border-border/50 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          {settings.logo ? (
-            <div className="w-8 h-8 rounded-lg overflow-hidden bg-sidebar-accent/50 flex items-center justify-center border border-border/50">
-              <img
-                src={settings.logo}
-                alt={settings.storeName}
-                className="w-full h-full object-contain"
-              />
-            </div>
-          ) : (
-            <img src={appIcon} alt="Super Mart POS" className="w-8 h-8 rounded-lg" />
-          )}
-          <h1 className="font-bold text-base text-white truncate">
-            {settings.storeName || 'Point of Sale'}
-          </h1>
+      {open && <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[2px] lg:hidden" onClick={onClose} />}
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-50 flex w-[264px] flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-transform duration-300 lg:static lg:translate-x-0',
+          open ? 'translate-x-0' : '-translate-x-full'
+        )}
+      >
+        {/* Brand */}
+        <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/5 ring-1 ring-white/10">
+            <img src={settings.logo || appIcon} alt="" className="h-full w-full object-contain" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[14.5px] font-semibold leading-tight text-white">{settings.storeName}</p>
+            <p className="truncate text-xs text-sidebar-muted">{branchName || 'Showroom POS'}</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-md p-1 text-sidebar-muted hover:bg-white/5 hover:text-white lg:hidden" aria-label="Close menu">
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-sidebar-foreground hover:bg-sidebar-accent/50 p-2"
-          onClick={() => setIsMobileOpen(!isMobileOpen)}
-        >
-          {isMobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        </Button>
-      </div>
 
-      {/* Mobile Overlay */}
-      {isMobileOpen && (
-        <div
-          className="md:hidden fixed inset-0 bg-black/60 backdrop-blur-sm z-40"
-          onClick={() => setIsMobileOpen(false)}
-        />
-      )}
+        {/* Navigation */}
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4 [scrollbar-color:rgb(255_255_255/0.15)_transparent]">
+          {NAV.map((group, gi) => {
+            const items = group.items.filter((i) => !i.allow || can[i.allow]);
+            if (!items.length) return null;
+            return (
+              <div key={gi}>
+                {group.title && (
+                  <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-[0.1em] text-sidebar-muted/80">{group.title}</p>
+                )}
+                <div className="space-y-0.5">
+                  {items.map((item) => {
+                    const count = badge(item.badge);
+                    return (
+                      <NavLink
+                        key={item.path}
+                        to={item.path}
+                        end={item.end}
+                        onClick={onClose}
+                        className={({ isActive }) =>
+                          cn(
+                            'group relative flex h-9 items-center gap-3 rounded-lg px-3 text-[13.5px] font-medium transition-colors',
+                            isActive
+                              ? 'bg-sidebar-accent text-white before:absolute before:left-0 before:top-2 before:h-5 before:w-[3px] before:rounded-r-full before:bg-sidebar-primary'
+                              : 'text-sidebar-foreground/75 hover:bg-white/[0.04] hover:text-white'
+                          )
+                        }
+                      >
+                        {({ isActive }) => (
+                          <>
+                            <item.icon
+                              className={cn('h-[17px] w-[17px] shrink-0', isActive ? 'text-sidebar-primary' : 'text-sidebar-muted group-hover:text-sidebar-foreground')}
+                              strokeWidth={1.9}
+                            />
+                            <span className="flex-1 truncate">{item.label}</span>
+                            {count > 0 && (
+                              <span
+                                className={cn(
+                                  'min-w-[20px] rounded-full px-1.5 py-px text-center text-[11px] font-semibold tabular-nums',
+                                  item.badge === 'overdue' ? 'bg-red-500/90 text-white' : 'bg-amber-400/90 text-slate-950'
+                                )}
+                              >
+                                {count}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </NavLink>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </nav>
 
-      {/* Sidebar */}
-      <aside className={cn(
-        "glass-sidebar text-sidebar-foreground flex flex-col h-full relative z-50 transition-transform duration-300",
-        // Mobile: fixed positioning with slide animation
-        "fixed md:relative",
-        "w-72 md:w-64",
-        "top-0 left-0",
-        isMobileOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
-      )}>
-      {/* Logo/Brand Section */}
-      <div className="p-6 border-b border-border/50">
-        <div className="flex items-center gap-3">
-          {settings.logo ? (
-            <div className="w-10 h-10 rounded-xl overflow-hidden bg-sidebar-accent/50 backdrop-blur-sm flex items-center justify-center border border-border/50 shadow-inner">
-              <img
-                src={settings.logo}
-                alt={settings.storeName}
-                className="w-full h-full object-contain"
-              />
-            </div>
-          ) : (
-            <img src={appIcon} alt="Super Mart POS" className="w-10 h-10 rounded-xl" />
-          )}
-          <div className="flex-1 min-w-0">
-            <h1 className="font-bold text-lg tracking-tight text-sidebar-foreground truncate">
-              {settings.storeName || 'Point of Sale'}
-            </h1>
-            <div className="flex items-center gap-1.5">
-              <div className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-              <p className="text-xs text-sidebar-foreground/70 capitalize font-medium">
-                {user?.role} Mode
-              </p>
-            </div>
+        {/* Footer */}
+        <div className="shrink-0 border-t border-sidebar-border px-5 py-3.5">
+          <div className="flex items-center gap-2 text-xs text-sidebar-muted">
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                sync.mode === 'local' ? 'bg-slate-400' : sync.live ? 'bg-emerald-400' : sync.online ? 'bg-sky-400' : 'bg-amber-400'
+              )}
+            />
+            <span className="truncate">
+              {sync.mode === 'local' ? 'Data on this device' : sync.live ? 'Cloud · live' : sync.online ? 'Cloud connected' : 'Offline · saving locally'}
+            </span>
+            <span className="ml-auto text-sidebar-muted/60">v2.0</span>
           </div>
         </div>
-      </div>
-
-      {/* Navigation */}
-      <nav className="flex-1 p-4 space-y-2">
-        {navItems.map((item) => (
-          <NavLink
-            key={item.path}
-            to={item.path}
-            className={({ isActive }) =>
-              cn(
-                'flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-300 relative overflow-hidden group',
-                isActive
-                  ? 'text-primary bg-primary/10 border border-primary/20 shadow-[0_0_20px_hsl(var(--primary)/0.15)]'
-                  : 'text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent border border-transparent'
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                <item.icon className={cn("w-5 h-5 transition-transform duration-300 group-hover:scale-110", isActive && "animate-pulse")} />
-                <span className="relative z-10">{item.label}</span>
-                {isActive && <div className="absolute inset-0 bg-gradient-to-r from-primary/10 to-transparent opacity-50" />}
-              </>
-            )}
-          </NavLink>
-        ))}
-      </nav>
-
-      {/* User Section */}
-      <div className="p-4 border-t border-border/50 bg-sidebar-accent/30">
-        <div className="flex items-center gap-3 mb-4 px-2">
-          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary/80 to-purple-500/80 flex items-center justify-center text-xs font-bold text-white shadow-lg">
-            {user?.fullName?.charAt(0)}
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium text-sidebar-foreground truncate">
-              {user?.fullName}
-            </p>
-            <p className="text-xs text-sidebar-foreground/60 truncate">{user?.email}</p>
-          </div>
-        </div>
-        <div className="space-y-2">
-          <SyncStatusButton status={syncStatus} onSync={() => void manualSync()} />
-
-          <Button
-            variant="ghost"
-            className="w-full justify-start text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent transition-all border border-transparent hover:border-border/30 rounded-xl"
-            onClick={toggle}
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4 mr-3" /> : <Moon className="w-4 h-4 mr-3" />}
-            {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
-          </Button>
-
-          {/* Kept apart from Sync to Cloud so Sign Out is never clicked by mistake */}
-          <div className="mt-3 pt-3 border-t border-border/30">
-          <Button
-            variant="ghost"
-            className="w-full justify-start text-sidebar-foreground/70 hover:text-destructive hover:bg-destructive/10 transition-all border border-transparent hover:border-destructive/30 rounded-xl"
-            onClick={logout}
-          >
-            <LogOut className="w-4 h-4 mr-3" />
-            Sign Out
-          </Button>
-          </div>
-        </div>
-      </div>
-    </aside>
+      </aside>
     </>
-  );
-}
-
-// Sync runs on its own in the background; this shows where it stands and lets the user force it.
-function SyncStatusButton({
-  status,
-  onSync,
-}: {
-  status: ReturnType<typeof useStore>['syncStatus'];
-  onSync: () => void;
-}) {
-  const n = (count: number) => `${count} change${count === 1 ? '' : 's'}`;
-  let icon = <Cloud className="w-4 h-4 text-success" />;
-  let title = 'All changes synced';
-  let detail = status.live
-    ? 'Live with other PCs'
-    : status.lastSyncedAt
-      ? `Updated ${formatDistanceToNow(new Date(status.lastSyncedAt), { addSuffix: true })}`
-      : 'Syncs automatically';
-
-  if (status.needsDbUpdate) {
-    icon = <AlertTriangle className="w-4 h-4 text-warning" />;
-    title = 'Database update needed';
-    detail = status.pending > 0 ? `${n(status.pending)} saved here, waiting` : 'Run MULTI_PC_SETUP.sql';
-  } else if (status.syncing) {
-    icon = <RefreshCw className="w-4 h-4 animate-spin text-primary" />;
-    title = 'Syncing...';
-    detail = status.pending > 0 ? `Uploading ${n(status.pending)}` : 'Checking for updates';
-  } else if (!status.online) {
-    icon = <CloudOff className="w-4 h-4 text-warning" />;
-    title = 'Offline';
-    detail = status.pending > 0 ? `${n(status.pending)} saved here, will upload` : 'Changes are saved on this device';
-  } else if (status.failed > 0) {
-    icon = <AlertTriangle className="w-4 h-4 text-destructive" />;
-    title = `${n(status.failed)} not uploaded`;
-    detail = 'Click to retry';
-  } else if (status.pending > 0) {
-    icon = <CloudUpload className="w-4 h-4 text-warning" />;
-    title = `${n(status.pending)} waiting to upload`;
-    detail = 'Retrying automatically';
-  }
-
-  return (
-    <Button
-      variant="ghost"
-      className="w-full h-auto py-2 justify-start text-left text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent transition-all border border-transparent hover:border-border/30 rounded-xl"
-      onClick={onSync}
-      title={status.lastError ? `Last error: ${status.lastError}
-Click to sync now` : 'Click to sync now'}
-    >
-      <span className="mr-3 shrink-0">{icon}</span>
-      <span className="min-w-0 flex flex-col">
-        <span className="text-sm truncate">{title}</span>
-        <span className="text-xs text-sidebar-foreground/50 truncate font-normal">{detail}</span>
-      </span>
-    </Button>
   );
 }
