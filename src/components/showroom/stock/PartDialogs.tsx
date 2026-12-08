@@ -72,6 +72,9 @@ export function PartFormDialog({
           <Field label="Low-stock alert at">
             <NumberInput value={form.minQty ?? 0} onChange={(n) => set({ minQty: n })} min={0} />
           </Field>
+          <Field label="Warranty (months)" hint="0 = no warranty. Counted from the sale date.">
+            <NumberInput value={form.warrantyMonths ?? 0} onChange={(n) => set({ warrantyMonths: n })} min={0} />
+          </Field>
           <Field label="Cost (Rs)">
             <NumberInput value={form.unitCost ?? 0} onChange={(n) => set({ unitCost: n })} min={0} />
           </Field>

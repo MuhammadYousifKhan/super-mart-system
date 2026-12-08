@@ -1,7 +1,7 @@
 import type { Payment, PaymentKind } from '@/types/showroom';
 import type { useShowroom } from '@/contexts/useShowroom';
-import { PAYMENT_METHOD_LABEL } from '@/lib/showroom/derive';
-import { round2, rs, todayStr } from '@/lib/showroom/format';
+import { PAYMENT_METHOD_LABEL, ledgerOf } from '@/lib/showroom/derive';
+import { cmpText, round2, rs, todayStr } from '@/lib/showroom/format';
 
 export const PAYMENT_KIND_LABEL: Record<PaymentKind, string> = {
   down_payment: 'Down payment',
@@ -41,7 +41,7 @@ export function supplierInvoiceDues(
   derived: ReturnType<typeof useShowroom>['derived']
 ): InvoiceDue[] {
   const sup = derived.supplierById.get(supplierId);
-  const entries = derived.ledger.filter((e) => e.book === 'supplier' && e.ownerId === supplierId);
+  const entries = ledgerOf(derived, 'supplier', supplierId);
   // Everything that reduces what we owe, less anything that adds to it other than invoices/opening.
   let pool = 0;
   for (const e of entries) {
@@ -54,7 +54,7 @@ export function supplierInvoiceDues(
   }
   const invoices = data.purchase_invoices
     .filter((p) => !p.isDeleted && p.status === 'posted' && p.supplierId === supplierId)
-    .sort((a, b) => (a.date === b.date ? a.createdAt.localeCompare(b.createdAt) : a.date.localeCompare(b.date)));
+    .sort((a, b) => (a.date === b.date ? cmpText(a.createdAt, b.createdAt) : cmpText(a.date, b.date)));
   for (const inv of invoices) items.push({ id: inv.id, number: inv.number, date: inv.date, total: inv.total, paid: 0, remaining: inv.total });
   for (const it of items) {
     const apply = Math.max(0, Math.min(pool, it.total));

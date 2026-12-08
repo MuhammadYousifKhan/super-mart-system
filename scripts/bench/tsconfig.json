@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.app.json",
+  "compilerOptions": { "noEmit": true, "baseUrl": "../..", "types": ["node"] },
+  "include": ["./*.ts", "../../src/vite-env.d.ts"]
+}

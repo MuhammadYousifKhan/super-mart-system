@@ -92,7 +92,7 @@ export function ReceivePaymentDialog({
 
   const amount = splitsTotal(splits);
   const preview = useMemo(
-    () => (amount > 0 ? allocateReceipt({ amount, customerId, saleId, data, derived }) : { allocations: [], unallocated: 0 }),
+    () => (amount > 0 ? allocateReceipt({ amount, customerId, saleId, derived }) : { allocations: [], unallocated: 0 }),
     [amount, customerId, saleId, data, derived]
   );
 
@@ -168,7 +168,7 @@ export function ReceivePaymentDialog({
                 {preview.allocations.length === 0 && <p className="text-muted-foreground">Customer account (no open sale)</p>}
                 {preview.allocations.map((a, i) => {
                   const s = derived.saleById.get(a.saleId);
-                  const inst = a.installmentId ? data.installments.find((x) => x.id === a.installmentId) : undefined;
+                  const inst = a.installmentId ? derived.installmentById.get(a.installmentId) : undefined;
                   return (
                     <div key={i} className="flex justify-between">
                       <span>

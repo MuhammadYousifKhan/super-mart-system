@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, ReactNode, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } from 'react';
 import type { Role, StaffUser } from '@/types/showroom';
 import { permissionsFor, type Permissions } from '@/lib/showroom/permissions';
 import { createClient, type User as SupabaseAuthUser } from '@supabase/supabase-js';
@@ -230,16 +230,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const { data } = await supabase.from('user_roles').select('user_id, email, role, full_name, branch_id');
       if (data) {
-        setDbUsers(
-          data.map((d) => ({
-            id: d.user_id,
-            email: d.email,
-            password: '***',
-            fullName: d.full_name,
-            role: normalizeUserRole(d.role),
-            branchId: d.branch_id || undefined,
-          }))
-        );
+        const next: ManagedUser[] = data.map((d) => ({
+          id: d.user_id,
+          email: d.email,
+          password: '***',
+          fullName: d.full_name,
+          role: normalizeUserRole(d.role),
+          branchId: d.branch_id || undefined,
+        }));
+        // The list is re-read on every token refresh: keep the same one when nothing changed, so the app is not re-drawn.
+        setDbUsers((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       }
     } catch (err) {
       console.error('Failed to fetch all users:', err);
@@ -247,7 +247,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const applyUser = useCallback((next: User) => {
-    setUser(next);
+    // The profile is re-read on every token refresh and tab focus. When nothing changed the same
+    // object is kept, so the app is not re-drawn and cloud sync is not restarted.
+    setUser((prev) =>
+      prev &&
+      prev.id === next.id &&
+      prev.email === next.email &&
+      prev.fullName === next.fullName &&
+      prev.role === next.role &&
+      prev.branchId === next.branchId
+        ? prev
+        : next
+    );
     writeCachedProfile(next);
   }, []);
 
@@ -823,29 +834,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isLoading,
-        login,
-        logout,
-        isAdmin: user?.role === 'admin',
-        can: permissionsFor(user?.role),
-        updateCredentials,
-        getUsers,
-        createUser,
-        deleteUser,
-        setUserRole,
-        setUserPassword,
-        setUserBranch,
-        canChangeEmail: IS_LOCAL_MODE,
-        resetPassword,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  // The functions above are re-made on every render; readers get stable wrappers that call the
+  // latest ones, so the context value only changes when the user, loading state or staff list does.
+  const fns = { login, logout, updateCredentials, getUsers, createUser, deleteUser, setUserRole, setUserPassword, setUserBranch, resetPassword };
+  const fnsRef = useRef(fns);
+  fnsRef.current = fns;
+  const role = user?.role;
+  const value = useMemo<AuthContextType>(
+    () => ({
+      user,
+      isLoading,
+      isAdmin: role === 'admin',
+      can: permissionsFor(role),
+      canChangeEmail: IS_LOCAL_MODE,
+      login: (...a) => fnsRef.current.login(...a),
+      logout: () => fnsRef.current.logout(),
+      updateCredentials: (...a) => fnsRef.current.updateCredentials(...a),
+      getUsers: () => fnsRef.current.getUsers(),
+      createUser: (...a) => fnsRef.current.createUser(...a),
+      deleteUser: (...a) => fnsRef.current.deleteUser(...a),
+      setUserRole: (...a) => fnsRef.current.setUserRole(...a),
+      setUserPassword: (...a) => fnsRef.current.setUserPassword(...a),
+      setUserBranch: (...a) => fnsRef.current.setUserBranch(...a),
+      resetPassword: (...a) => fnsRef.current.resetPassword(...a),
+    }),
+    // dbUsers: screens that list staff (getUsers) re-draw when the list changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user, isLoading, role, dbUsers]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 

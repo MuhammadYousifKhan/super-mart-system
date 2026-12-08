@@ -13,9 +13,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { useShowroom } from '@/contexts/useShowroom';
 import { EmptyState, Field, NumberInput, Page, PageHeader, StatTile } from '@/components/showroom/common';
 import { UnitScanInput } from '@/components/showroom/UnitScanInput';
-import { fmtDate, rs, round2, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDate, rs, round2, todayStr } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { PurchaseReturnPartLine, ScooterUnit } from '@/types/showroom';
+import { useShowMore } from '@/components/showroom/showMore';
 
 const ANY = '__any__';
 
@@ -83,13 +84,13 @@ function InvoicesTab() {
           if (!t) return true;
           const sup = derived.supplierById.get(p.supplierId)?.name || '';
           const unitHit = p.lines.some((l) => (l.unitIds || []).some((id) => {
-            const u = data.units.find((x) => x.id === id);
+            const u = derived.unitById.get(id) || data.units.find((x) => x.id === id);
             return !!u && (u.chassisNo.toLowerCase().includes(t) || u.motorNo.toLowerCase().includes(t));
           }));
           return `${p.number} ${p.supplierInvoiceNo || ''} ${sup}`.toLowerCase().includes(t) || unitHit;
         })
-        .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number)),
-    [data.purchase_invoices, data.units, derived.supplierById, showCancelled, supplierId, from, to, t]
+        .sort((a, b) => cmpText(b.date, a.date) || cmpText(b.number, a.number)),
+    [data.purchase_invoices, data.units, derived, showCancelled, supplierId, from, to, t]
   );
 
   const posted = rows.filter((r) => r.status === 'posted');
@@ -99,6 +100,7 @@ function InvoicesTab() {
   const thisMonth = data.purchase_invoices.filter((p) => !p.isDeleted && p.status === 'posted' && p.date >= month);
   const payable = [...derived.supplierBalance.values()].reduce((s, b) => s + Math.max(0, b), 0);
 
+  const { visible, more } = useShowMore(rows);
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -170,7 +172,7 @@ function InvoicesTab() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((p) => (
+              {visible.map((p) => (
                 <TableRow key={p.id} className={cn('cursor-pointer', p.status === 'cancelled' && 'text-muted-foreground')} onClick={() => navigate(`/purchases/${p.id}`)}>
                   <TableCell className="font-mono text-xs">{p.number}</TableCell>
                   <TableCell>{fmtDate(p.date)}</TableCell>
@@ -210,6 +212,7 @@ function InvoicesTab() {
               </TableRow>
             </TableFooter>
           </Table>
+          {more}
         </div>
       )}
     </div>
@@ -222,6 +225,7 @@ function ReturnsTab() {
   const [open, setOpen] = useState(false);
   const rows = data.purchase_returns.filter((r) => !r.isDeleted).sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
 
+  const { visible, more } = useShowMore(rows);
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -248,7 +252,7 @@ function ReturnsTab() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((r) => (
+              {visible.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-mono text-xs">{r.number}</TableCell>
                   <TableCell>{fmtDate(r.date)}</TableCell>
@@ -256,7 +260,7 @@ function ReturnsTab() {
                   <TableCell>
                     <div className="flex flex-col gap-0.5">
                       {r.unitIds.map((id) => {
-                        const u = data.units.find((x) => x.id === id);
+                        const u = derived.unitById.get(id) || data.units.find((x) => x.id === id);
                         return (
                           <button key={id} type="button" className="text-left font-mono text-xs text-primary hover:underline" onClick={() => navigate(`/stock/units/${id}`)}>
                             {u?.chassisNo || id}
@@ -276,6 +280,7 @@ function ReturnsTab() {
               ))}
             </TableBody>
           </Table>
+          {more}
         </div>
       )}
       <PurchaseReturnDialog open={open} onOpenChange={setOpen} />

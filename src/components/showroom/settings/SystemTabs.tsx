@@ -10,10 +10,10 @@ import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/useAuth';
-import { useShowroom } from '@/contexts/useShowroom';
+import { useShowroom, useShowroomSync } from '@/contexts/useShowroom';
 import { Field, NumberInput } from '@/components/showroom/common';
 import { ROLE_LABEL } from '@/lib/showroom/permissions';
-import { fmtDateTime, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDateTime, todayStr } from '@/lib/showroom/format';
 import type { OutboxItem } from '@/data/localDb';
 import type { MessagingSettings } from '@/types/showroom';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -37,7 +37,7 @@ export function MessagingTab() {
       setBusy(false);
     }
   };
-  const log = [...data.messages].filter((x) => !x.isDeleted).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200);
+  const log = [...data.messages].filter((x) => !x.isDeleted).sort((a, b) => cmpText(b.createdAt, a.createdAt)).slice(0, 200);
 
   return (
     <div className="space-y-4">
@@ -155,7 +155,8 @@ function downloadText(fileName: string, text: string, type = 'application/json')
 
 /** Cloud sync, failed changes, backup and restore, sample data. */
 export function DataTab() {
-  const { sync, syncNow, failedChanges, retryFailedChanges, discardFailedChange, exportBackup, restoreBackup, loadDemoData, eraseLocalData, data } = useShowroom();
+  const { sync, syncNow } = useShowroomSync();
+  const { failedChanges, retryFailedChanges, discardFailedChange, exportBackup, restoreBackup, loadDemoData, eraseLocalData, data } = useShowroom();
   const [failed, setFailed] = useState<OutboxItem[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [discard, setDiscard] = useState<OutboxItem | null>(null);

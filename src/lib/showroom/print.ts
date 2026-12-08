@@ -18,8 +18,10 @@ import type {
   ScooterUnit,
   ShowroomData,
   ShowroomSettings,
+  WarrantyClaim,
 } from '@/types/showroom';
-import { revenueDate, type Derived } from './derive';
+import { CLAIM_STATUS_LABEL } from './warranty';
+import { ledgerOf, revenueDate, type Derived } from './derive';
 import { addPeriods } from './installments';
 import { dayOf, fmtDate, fmtDateTime, num, rs } from './format';
 import { label as L, methodLabel, modeLabel, type LabelKey } from './printLabels';
@@ -102,6 +104,38 @@ const A4_CSS = `
   .cert p { font-size: 15px; line-height: 1.8; }
 `;
 
+/** A5 (148 x 210 mm): the A4 layout, scaled down. */
+const A5_CSS = `
+  @page { size: A5; margin: 8mm; }
+  body { font-size: 10px; }
+  .doc { max-width: 132mm; }
+  .head { gap: 10px; padding-bottom: 6px; margin-bottom: 8px; border-bottom-width: 2px; }
+  .brand { gap: 8px; }
+  .brand img { width: 44px; height: 44px; }
+  .brand h1 { font-size: 16px; }
+  .brand .tag, .brand .contact { font-size: 9px; }
+  .title h2 { font-size: 14px; }
+  .title div { font-size: 10px; }
+  .grid2 { gap: 8px; margin-bottom: 8px; }
+  .box { padding: 5px 7px; }
+  .box h3 { font-size: 9px; }
+  table.lines th { padding: 4px; font-size: 9px; }
+  table.lines td { padding: 4px; }
+  .totals table { width: 230px; }
+  .totals tr.grand td { font-size: 12px; }
+  .totals tr.due td { font-size: 11px; }
+  .section { margin-top: 8px; }
+  .section h3 { font-size: 10px; }
+  .terms { font-size: 8.5px; }
+  .sign { margin-top: 28px; gap: 24px; }
+  .sign div { font-size: 9px; }
+  .footer { margin-top: 8px; font-size: 9px; }
+  .big { font-size: 20px; }
+  .cert { padding: 16px; border-width: 4px; }
+  .cert h2 { font-size: 20px; margin-bottom: 10px; }
+  .cert p { font-size: 12px; }
+`;
+
 const THERMAL_CSS = `
   @page { size: 80mm auto; margin: 2mm 3mm; }
   body { font-size: 11px; font-weight: 500; width: 72mm; margin: 0 auto; }
@@ -151,7 +185,7 @@ export function printHtml(args: { title: string; body: string; paper: PrintPaper
   win.document.write(`<!doctype html><html lang="${rtl ? 'ur' : 'en'}" dir="${rtl ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
 <title>${esc(args.title)}</title>
 ${rtl ? `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap">` : ''}
-<style>${BASE_CSS}${args.paper === 'thermal80' ? THERMAL_CSS : A4_CSS}${args.css || ''}</style></head>
+<style>${BASE_CSS}${args.paper === 'thermal80' ? THERMAL_CSS : args.paper === 'a5' ? A4_CSS + A5_CSS : A4_CSS}${args.css || ''}</style></head>
 <body class="${rtl ? 'ur' : 'en'} ${args.paper}">${args.body}</body></html>`);
   win.document.close();
   const cleanup = () => frame.remove();
@@ -369,7 +403,7 @@ function modelLabel(ctx: PrintCtx, modelId: string | undefined) {
 /** Customer balance right after a receipt (from the ledger, in order). */
 function balanceAfter(ctx: PrintCtx, p: Payment): number | undefined {
   if (p.partyType !== 'customer') return undefined;
-  const entries = ctx.derived.ledger.filter((e) => e.book === 'customer' && e.ownerId === p.partyId);
+  const entries = ledgerOf(ctx.derived, 'customer', p.partyId);
   let bal = 0;
   let found: number | undefined;
   for (const e of entries) {
@@ -399,7 +433,7 @@ export function receiptHtml(ctx: PrintCtx, p: Payment): string {
   const applied = (p.allocations || [])
     .map((a) => {
       const s = d.saleById.get(a.saleId);
-      const inst = a.installmentId ? ctx.data.installments.find((i) => i.id === a.installmentId) : undefined;
+      const inst = a.installmentId ? ctx.derived.installmentById.get(a.installmentId) : undefined;
       const what = inst
         ? `${s?.number || ''} · ${esc(L('installmentNo', lang))} ${ltr(inst.seq)} (${ltr(fmtDate(inst.dueDate))})`
         : `${s?.number || ''}`;
@@ -481,6 +515,37 @@ export function warrantyCardHtml(ctx: PrintCtx, sale: Sale): string {
     ${signatures(ctx)}
     ${footer(ctx)}
   </div>`;
+}
+
+export function warrantyClaimHtml(ctx: PrintCtx, claim: WarrantyClaim): string {
+  const { lang } = opts(ctx);
+  const unit = claim.unitId ? ctx.derived.unitById.get(claim.unitId) : undefined;
+  const sale = ctx.derived.saleById.get(claim.saleId);
+  const outcome = claim.status === 'rejected' ? 'Rejected' : claim.resolution === 'replaced' ? 'Replaced' : claim.resolution === 'repaired' ? 'Repaired' : '';
+  return `<div class="doc">
+    ${header(ctx, 'warrantyClaim', [
+      ['claimNo', ltr(claim.number)],
+      ['date', ltr(fmtDate(claim.date))],
+    ])}
+    <div class="grid2">${customerBox(ctx, claim.customerId)}${unitBox(ctx, unit)}</div>
+    <div class="section">${kv([
+      [L('claimPart', lang), esc(claim.part)],
+      [L('qty', lang), claim.partId && claim.qty ? ltr(claim.qty) : undefined],
+      [L('claimIssue', lang), esc(claim.issue)],
+      [L('claimOdometer', lang), claim.odometerKm !== undefined ? ltr(num(claim.odometerKm)) : undefined],
+      [L('invoiceNo', lang), sale ? ltr(sale.number) : undefined],
+      [L('claimCoverage', lang), esc(claim.coverageNote || '')],
+      [L('claimResolution', lang), outcome ? esc(outcome) : undefined],
+      [L('claimStatus', lang), esc(CLAIM_STATUS_LABEL[claim.status])],
+    ])}</div>
+    <div class="section bold">${esc(L('claimReceivedConfirm', lang))}</div>
+    ${signatures(ctx)}
+    ${footer(ctx, false)}
+  </div>`;
+}
+
+export function printWarrantyClaim(ctx: PrintCtx, claim: WarrantyClaim) {
+  printHtml({ title: claim.number, body: warrantyClaimHtml(ctx, claim), ...opts(ctx) });
 }
 
 export function scheduleCardHtml(ctx: PrintCtx, sale: Sale): string {
@@ -637,7 +702,7 @@ function receiptEscPos(ctx: PrintCtx, p: Payment, cols: PaperColumns): Uint8Arra
     b.rule('-').line('Applied to:');
     for (const a of p.allocations) {
       const sale = d.saleById.get(a.saleId);
-      const inst = a.installmentId ? ctx.data.installments.find((i) => i.id === a.installmentId) : undefined;
+      const inst = a.installmentId ? ctx.derived.installmentById.get(a.installmentId) : undefined;
       b.row(`${sale?.number || ''}${inst ? ` inst. ${inst.seq}` : ''}`, rs(a.amount));
     }
   }

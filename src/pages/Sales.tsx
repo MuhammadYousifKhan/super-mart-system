@@ -10,8 +10,8 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ALL_BRANCHES, BranchSelect, EmptyState, Page, PageHeader, SaleStatusBadge, StatTile, inBranch } from '@/components/showroom/common';
 import { useShowroom } from '@/contexts/useShowroom';
 import { useAuth } from '@/contexts/useAuth';
-import { PAYMENT_MODE_LABEL, isDelivered, revenueDate } from '@/lib/showroom/derive';
-import { dayOf, fmtDate, normSerial, parseDay, rs, todayStr } from '@/lib/showroom/format';
+import { PAYMENT_MODE_LABEL, isDelivered, revenueDate, daysOf } from '@/lib/showroom/derive';
+import { cmpText, dayOf, fmtDate, normSerial, parseDay, rs, todayStr } from '@/lib/showroom/format';
 import type { Sale } from '@/types/showroom';
 
 type Tab = 'all' | 'booked' | 'due' | 'paid' | 'closed';
@@ -86,7 +86,7 @@ export default function Sales() {
       if (tab === 'closed' && st !== 'returned' && st !== 'cancelled') return false;
       return matchesQuery(s);
     });
-    return list.sort((a, b) => saleDay(b).localeCompare(saleDay(a)) || b.number.localeCompare(a.number));
+    return list.sort((a, b) => cmpText(saleDay(b), saleDay(a)) || cmpText(b.number, a.number));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, tab, query, derived]);
 
@@ -94,10 +94,11 @@ export default function Sales() {
   const summary = useMemo(() => {
     const delivered = base.filter((s) => isDelivered(s) && s.status !== 'returned');
     const value = delivered.reduce((t, s) => t + s.total, 0);
-    const received = data.payments
+    // Receipts of the chosen days only, from the by-day index.
+    const received = daysOf(derived.paymentsByDay, range.from || undefined, range.to || undefined)
+      .flat()
       .filter(
         (p) =>
-          !p.isDeleted &&
           p.partyType === 'customer' &&
           p.direction === 'in' &&
           !p.reversalOfId &&
@@ -105,8 +106,7 @@ export default function Sales() {
           p.kind !== 'trade_in' &&
           p.kind !== 'credit_applied' &&
           inBranch(p.branchId, effectiveBranch) &&
-          (salesperson === 'all' || p.userName === salesperson) &&
-          inRange(dayOf(p.date))
+          (salesperson === 'all' || p.userName === salesperson)
       )
       .reduce((t, p) => t + p.amount, 0);
     const outstanding = sales
@@ -114,8 +114,7 @@ export default function Sales() {
       .reduce((t, s) => t + (s.status === 'booked' ? 0 : derived.saleFin.get(s.id)?.balance || 0), 0);
     const bookings = sales.filter((s) => s.status === 'booked' && inBranch(s.branchId, effectiveBranch));
     return { count: delivered.length, value, received, outstanding, bookings: bookings.length, bookingValue: bookings.reduce((t, s) => t + s.total, 0) };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, data.payments, derived, sales, effectiveBranch, salesperson, range.from, range.to]);
+  }, [base, derived, sales, effectiveBranch, salesperson, range.from, range.to]);
 
   const setPresetRange = (p: Preset) => {
     setPreset(p);

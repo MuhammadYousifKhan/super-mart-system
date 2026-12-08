@@ -46,6 +46,7 @@ function PrefsItems({ ctx, update }: ReturnType<typeof usePrintCtx>) {
       <DropdownMenuLabel className="text-xs text-muted-foreground">Paper</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={ctx.paper} onValueChange={(v) => update({ paper: v as PrintPaper })}>
         <DropdownMenuRadioItem value="a4" onSelect={(e) => e.preventDefault()}>A4</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="a5" onSelect={(e) => e.preventDefault()}>A5</DropdownMenuRadioItem>
         <DropdownMenuRadioItem value="thermal80" onSelect={(e) => e.preventDefault()}>80 mm thermal</DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
       <DropdownMenuLabel className="text-xs text-muted-foreground">Labels</DropdownMenuLabel>

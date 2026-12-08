@@ -27,7 +27,7 @@ import { PAYMENT_KIND_LABEL, methodsText } from '@/components/showroom/parties/p
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
 import { PAYMENT_MODE_LABEL, customerCredit, revenueDate } from '@/lib/showroom/derive';
-import { fmtDate, fmtDateTime, rs } from '@/lib/showroom/format';
+import { cmpText, fmtDate, fmtDateTime, rs } from '@/lib/showroom/format';
 import { openWhatsApp } from '@/lib/showroom/messaging';
 import { cn } from '@/lib/utils';
 import type { Payment } from '@/types/showroom';
@@ -45,17 +45,15 @@ export default function CustomerDetail() {
   const [deleting, setDeleting] = useState(false);
   const [reversing, setReversing] = useState<Payment | null>(null);
 
-  const sales = useMemo(
-    () => data.sales.filter((s) => !s.isDeleted && s.customerId === id).sort((a, b) => b.date.localeCompare(a.date)),
-    [data.sales, id]
-  );
+  // This customer's own sales and receipts, straight from the indexes (not a search of every sale and receipt).
+  const sales = useMemo(() => (derived.salesByCustomer.get(id) || []).slice().sort((a, b) => cmpText(b.date, a.date)), [derived, id]);
   const payments = useMemo(
-    () => data.payments.filter((p) => !p.isDeleted && p.partyType === 'customer' && p.partyId === id).sort((a, b) => b.date.localeCompare(a.date)),
-    [data.payments, id]
+    () => (derived.paymentsByParty.get(id) || []).filter((p) => p.partyType === 'customer').sort((a, b) => cmpText(b.date, a.date)),
+    [derived, id]
   );
   const plans = sales.filter((s) => s.plan && s.status !== 'cancelled');
   const messages = useMemo(
-    () => data.messages.filter((m) => !m.isDeleted && m.customerId === id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    () => data.messages.filter((m) => !m.isDeleted && m.customerId === id).sort((a, b) => cmpText(b.createdAt, a.createdAt)),
     [data.messages, id]
   );
 
@@ -69,7 +67,7 @@ export default function CustomerDetail() {
 
   const balance = derived.customerBalance.get(id) || 0;
   const credit = customerCredit(derived, id);
-  const overdue = data.installments.filter((i) => !i.isDeleted && i.customerId === id && derived.instFin.get(i.id)?.state === 'overdue');
+  const overdue = [...derived.openInstallments.values()].filter((i) => i.customerId === id && derived.instFin.get(i.id)?.state === 'overdue');
   const overdueAmount = overdue.reduce((t, i) => t + (derived.instFin.get(i.id)?.remaining || 0), 0);
 
   const scooterOf = (saleId: string) => {
@@ -84,7 +82,7 @@ export default function CustomerDetail() {
     (p.allocations || [])
       .map((a) => {
         const s = derived.saleById.get(a.saleId);
-        const inst = a.installmentId ? data.installments.find((i) => i.id === a.installmentId) : undefined;
+        const inst = a.installmentId ? derived.installmentById.get(a.installmentId) : undefined;
         return `${s?.number || ''}${inst ? ` #${inst.seq}` : ''}`;
       })
       .filter(Boolean)

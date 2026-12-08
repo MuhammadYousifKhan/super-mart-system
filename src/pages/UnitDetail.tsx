@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Bike, Pencil, QrCode, ShoppingCart } from 'lucide-react';
+import { ArrowLeft, Bike, Pencil, QrCode, ShieldCheck, ShoppingCart } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,14 +8,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
 import { AttachmentsPanel } from '@/components/showroom/AttachmentsPanel';
-import { EmptyState, Page, PageHeader, SaleStatusBadge, UnitStatusBadge } from '@/components/showroom/common';
+import { ClaimStatusBadge, EmptyState, Page, PageHeader, SaleStatusBadge, UnitStatusBadge } from '@/components/showroom/common';
 import { ReceiptPrintButton } from '@/components/showroom/printing';
 import { QrStickerDialog } from '@/components/showroom/stock/QrStickerDialog';
 import { UnitEditDialog } from '@/components/showroom/stock/UnitEditDialog';
 import { daysInStock } from '@/components/showroom/stock/stockUtils';
 import { PAYMENT_MODE_LABEL, unitStatusOf } from '@/lib/showroom/derive';
 import { addPeriods } from '@/lib/showroom/installments';
-import { dayOf, fmtDate, fmtDateTime, num, rs } from '@/lib/showroom/format';
+import { cmpText, dayOf, fmtDate, fmtDateTime, num, rs } from '@/lib/showroom/format';
+import { RecordActivity } from '@/components/showroom/RecordActivity';
 import { cn } from '@/lib/utils';
 import type { ReactNode } from 'react';
 
@@ -37,11 +38,8 @@ export default function UnitDetail() {
   const [editing, setEditing] = useState(false);
   const [stickers, setStickers] = useState(false);
 
-  const unit = data.units.find((u) => u.id === id);
-  const sales = useMemo(
-    () => data.sales.filter((s) => !s.isDeleted && s.lines.some((l) => l.kind === 'unit' && l.unitId === id)).sort((a, b) => a.date.localeCompare(b.date)),
-    [data.sales, id]
-  );
+  const unit = derived.unitById.get(id) || data.units.find((u) => u.id === id);
+  const sales = useMemo(() => (derived.salesByUnit.get(id) || []).slice().sort((a, b) => cmpText(a.date, b.date)), [derived, id]);
 
   if (!unit) {
     return (
@@ -55,7 +53,7 @@ export default function UnitDetail() {
   const status = unitStatusOf(unit, derived);
   const cost = derived.unitCost.get(unit.id) || { purchase: unit.purchaseCost, extra: unit.extraCost, linked: 0, total: unit.purchaseCost + unit.extraCost };
   const linkedExpenses = data.expenses.filter((e) => !e.isDeleted && e.unitId === unit.id);
-  const invoice = unit.purchaseInvoiceId ? data.purchase_invoices.find((p) => p.id === unit.purchaseInvoiceId) : undefined;
+  const invoice = unit.purchaseInvoiceId ? derived.purchaseById.get(unit.purchaseInvoiceId) || data.purchase_invoices.find((p) => p.id === unit.purchaseInvoiceId) : undefined;
   const supplier = unit.supplierId ? derived.supplierById.get(unit.supplierId) : undefined;
   const tradeIn = unit.tradeInId ? data.trade_ins.find((t) => t.id === unit.tradeInId) : undefined;
   const tradeInSale = tradeIn ? derived.saleById.get(tradeIn.saleId) : undefined;
@@ -68,11 +66,9 @@ export default function UnitDetail() {
   const delivered = currentSale && (currentSale.status === 'open' || currentSale.status === 'paid');
   const warrantyStart = delivered ? dayOf(currentSale.deliveredAt || currentSale.date) : undefined;
   const branch = derived.branchById.get(unit.branchId);
+  const claims = data.warranty_claims.filter((c) => !c.isDeleted && c.unitId === unit.id).sort((a, b) => b.date.localeCompare(a.date));
   const saleIds = new Set(sales.map((s) => s.id));
-  const activity = data.audit_log
-    .filter((a) => a.recordId === unit.id || saleIds.has(a.recordId) || (invoice && a.recordId === invoice.id))
-    .sort((a, b) => b.at.localeCompare(a.at))
-    .slice(0, 50);
+  const activityIds = [unit.id, ...sales.map((s) => s.id), invoice?.id];
 
   return (
     <Page>
@@ -92,6 +88,11 @@ export default function UnitDetail() {
             <Button variant="outline" size="sm" onClick={() => setStickers(true)}>
               <QrCode className="mr-1.5 h-4 w-4" /> QR sticker
             </Button>
+            {can.warrantyClaims && delivered && !unit.isDeleted && (
+              <Button variant="outline" size="sm" onClick={() => navigate(`/warranty?unit=${unit.id}`)}>
+                <ShieldCheck className="mr-1.5 h-4 w-4" /> Warranty claim
+              </Button>
+            )}
             {can.editUnit && !unit.isDeleted && (
               <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                 <Pencil className="mr-1.5 h-4 w-4" /> Edit
@@ -385,6 +386,21 @@ export default function UnitDetail() {
               </Table>
             )}
             {warrantyStart && <p className="mt-2 text-xs text-muted-foreground">Warranty started on delivery, {fmtDate(warrantyStart)}.</p>}
+            {claims.length > 0 && (
+              <div className="mt-4 border-t pt-3">
+                <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Warranty claims</p>
+                <div className="space-y-1.5">
+                  {claims.map((c) => (
+                    <Link key={c.id} to="/warranty" className="flex items-center justify-between gap-3 rounded-md border px-3 py-1.5 text-sm hover:bg-muted">
+                      <span>
+                        <span className="font-mono text-xs">{c.number}</span> · {c.part} · {fmtDate(c.date)}
+                      </span>
+                      <ClaimStatusBadge status={c.status} />
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -432,7 +448,8 @@ export default function UnitDetail() {
         </Card>
       )}
 
-      {activity.length > 0 && (
+      <RecordActivity ids={activityIds} limit={50}>
+        {(activity) => activity.length > 0 && (
         <Card className="mt-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Activity</CardTitle>
@@ -448,7 +465,8 @@ export default function UnitDetail() {
             ))}
           </CardContent>
         </Card>
-      )}
+        )}
+      </RecordActivity>
 
       <UnitEditDialog unit={editing ? unit : null} onOpenChange={(o) => !o && setEditing(false)} />
       <QrStickerDialog units={[unit]} open={stickers} onOpenChange={setStickers} />

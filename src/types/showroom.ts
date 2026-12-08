@@ -129,6 +129,8 @@ export interface Part extends BaseRow {
   salePrice: number;
   /** Low-stock alert level. */
   minQty: number;
+  /** Warranty on this part in months, counted from the sale. 0 or empty: no warranty. */
+  warrantyMonths?: number;
   /** Quantity on hand when the part was added (or at go-live). */
   openingQty: number;
   notes?: string;
@@ -397,6 +399,54 @@ export interface Registration extends BaseRow {
 }
 
 // ------------------------------------------------------------------
+// Warranty claims
+// ------------------------------------------------------------------
+
+/** received -> (with_supplier) -> resolved or rejected -> closed (handed back to the customer). */
+export type WarrantyClaimStatus = 'received' | 'with_supplier' | 'resolved' | 'rejected' | 'closed';
+export type WarrantyResolution = 'repaired' | 'replaced';
+
+/** A customer brings a scooter back because a part failed inside its warranty. */
+export interface WarrantyClaim extends BaseRow {
+  number: string; // WC-00001
+  date: string; // YYYY-MM-DD the scooter was received
+  branchId: string;
+  userId?: string;
+  userName?: string;
+  /** The scooter (scooter claims only). */
+  unitId?: string;
+  saleId: string;
+  customerId: string;
+  /** 'unit' (default, also for rows saved before this field): a part of a scooter. 'part': a spare part sold over the counter. */
+  kind?: 'unit' | 'part';
+  /** Spare part claims: which part and how many. */
+  partId?: string;
+  qty?: number;
+  /** Part from the model's warranty terms (Motor, Battery ...) or free text. */
+  part: string;
+  issue: string;
+  /** Odometer reading when it came in, if known. */
+  odometerKm?: number;
+  /** Worked out when the claim was made: was the part inside its months and km limit? */
+  inWarranty: boolean;
+  coverageNote?: string;
+  /** The shop's decision. Defaults to inWarranty; staff can accept an expired claim as goodwill. */
+  accepted: boolean;
+  status: WarrantyClaimStatus;
+  supplierId?: string;
+  supplierRef?: string;
+  sentToSupplierDate?: string;
+  resolution?: WarrantyResolution;
+  resolutionNotes?: string;
+  /** Serial of the part that was replaced, and of its replacement. */
+  oldSerial?: string;
+  newSerial?: string;
+  resolvedDate?: string;
+  closedDate?: string;
+  notes?: string;
+}
+
+// ------------------------------------------------------------------
 // Money: payments, expenses
 // ------------------------------------------------------------------
 
@@ -547,7 +597,7 @@ export interface MessagingSettings {
   receiptTemplate: string;
 }
 
-export type PrintPaper = 'a4' | 'thermal80';
+export type PrintPaper = 'a4' | 'a5' | 'thermal80';
 export type PrintLanguage = 'en' | 'ur';
 
 export interface ShowroomSettings extends BaseRow {
@@ -586,7 +636,11 @@ export interface StaffUser {
   branchId?: string;
 }
 
-/** Every table the app keeps, by name. Same names as the Supabase tables. */
+/**
+ * Every table the app keeps in memory, by name. Same names as the Supabase tables.
+ * The activity log is not here: it only grows, so it stays on disk and is read when a screen
+ * shows it (see src/data/auditLog.ts).
+ */
 export interface ShowroomData {
   branches: Branch[];
   accounts: Account[];
@@ -602,13 +656,13 @@ export interface ShowroomData {
   installments: Installment[];
   trade_ins: TradeIn[];
   registrations: Registration[];
+  warranty_claims: WarrantyClaim[];
   payments: Payment[];
   expenses: Expense[];
   recurring_expenses: RecurringExpense[];
-  audit_log: AuditEntry[];
   messages: MessageLog[];
   settings: ShowroomSettings[];
 }
 
-export type TableName = keyof ShowroomData;
-export type RowOf<T extends TableName> = ShowroomData[T][number];
+export type TableName = keyof ShowroomData | 'audit_log';
+export type RowOf<T extends TableName> = T extends keyof ShowroomData ? ShowroomData[T][number] : AuditEntry;

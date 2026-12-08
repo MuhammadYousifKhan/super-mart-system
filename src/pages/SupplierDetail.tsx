@@ -25,7 +25,7 @@ import { LedgerStatement, MoneyDialog, SupplierFormDialog } from '@/components/s
 import { PAYMENT_KIND_LABEL, daysSince, methodsText, supplierInvoiceDues } from '@/components/showroom/parties/partyUtils';
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
-import { fmtDate, fmtDateTime, rs } from '@/lib/showroom/format';
+import { cmpText, fmtDate, fmtDateTime, rs } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { Payment } from '@/types/showroom';
 
@@ -55,8 +55,8 @@ export default function SupplierDetail() {
     [data.purchase_returns, id]
   );
   const payments = useMemo(
-    () => data.payments.filter((p) => !p.isDeleted && p.partyType === 'supplier' && p.partyId === id).sort((a, b) => b.date.localeCompare(a.date)),
-    [data.payments, id]
+    () => (derived.paymentsByParty.get(id) || []).filter((p) => p.partyType === 'supplier').sort((a, b) => cmpText(b.date, a.date)),
+    [derived, id]
   );
 
   if (!supplier) {
@@ -247,7 +247,7 @@ export default function SupplierDetail() {
                       <TableCell className="whitespace-nowrap">{fmtDate(r.date)}</TableCell>
                       <TableCell className="text-xs">
                         {r.unitIds.map((uid) => {
-                          const u = data.units.find((x) => x.id === uid);
+                          const u = derived.unitById.get(uid) || data.units.find((x) => x.id === uid);
                           return u ? (
                             <Link key={uid} to={`/stock/units/${uid}`} className="mr-2 font-mono hover:underline">
                               {u.chassisNo}

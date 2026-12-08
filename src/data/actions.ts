@@ -32,6 +32,8 @@ import type {
   PurchaseReturnPartLine,
   RecurringExpense,
   Registration,
+  WarrantyClaim,
+  WarrantyClaimStatus,
   RegistrationStatus,
   Role,
   Sale,
@@ -46,10 +48,11 @@ import type {
   UnitCondition,
   RowOf,
 } from '@/types/showroom';
-import { customerCredit, type Derived } from '@/lib/showroom/derive';
+import { customerCredit, nextDocNumber, type Derived } from '@/lib/showroom/derive';
 import { allocateReceipt, previewPlan } from '@/lib/showroom/installments';
-import { dayOf, dayToIso, newId, nextNumber, normSerial, nowIso, round2, todayStr } from '@/lib/showroom/format';
+import { dayOf, dayToIso, newId, normSerial, nowIso, round2, todayStr } from '@/lib/showroom/format';
 import { permissionsFor } from '@/lib/showroom/permissions';
+import { claimCoverage, deliveredSaleOf, partCoverage } from '@/lib/showroom/warranty';
 import { WALK_IN_CUSTOMER_ID, walkInCustomer } from './defaults';
 
 export interface Change<T extends TableName = TableName> {
@@ -125,25 +128,23 @@ export function createActions(ctx: ActionCtx) {
   };
 
   const numbers = {
-    sale: () => nextNumber('S-', ctx.data().sales.map((s) => s.number)),
-    receipt: () => nextNumber('R-', ctx.data().payments.map((p) => p.receiptNo)),
-    voucher: () => nextNumber('PV-', ctx.data().payments.map((p) => p.receiptNo)),
-    reversal: () => nextNumber('RV-', ctx.data().payments.map((p) => p.receiptNo)),
-    tradeIn: () => nextNumber('TI-', ctx.data().payments.map((p) => p.receiptNo)),
-    credit: () => nextNumber('CA-', ctx.data().payments.map((p) => p.receiptNo)),
-    purchase: () => nextNumber('PI-', ctx.data().purchase_invoices.map((p) => p.number)),
-    purchaseReturn: () => nextNumber('PR-', ctx.data().purchase_returns.map((p) => p.number)),
-    expense: () => nextNumber('EX-', ctx.data().expenses.map((e) => e.number)),
+    // The highest number used so far is kept up to date as documents are saved: no list is searched.
+    sale: () => nextDocNumber(ctx.derived(), 'sales', 'S-'),
+    receipt: () => nextDocNumber(ctx.derived(), 'payments', 'R-'),
+    voucher: () => nextDocNumber(ctx.derived(), 'payments', 'PV-'),
+    reversal: () => nextDocNumber(ctx.derived(), 'payments', 'RV-'),
+    tradeIn: () => nextDocNumber(ctx.derived(), 'payments', 'TI-'),
+    credit: () => nextDocNumber(ctx.derived(), 'payments', 'CA-'),
+    purchase: () => nextDocNumber(ctx.derived(), 'purchase_invoices', 'PI-'),
+    purchaseReturn: () => nextDocNumber(ctx.derived(), 'purchase_returns', 'PR-'),
+    expense: () => nextDocNumber(ctx.derived(), 'expenses', 'EX-'),
+    warrantyClaim: () => nextDocNumber(ctx.derived(), 'warranty_claims', 'WC-'),
   };
 
-  /** Reserves numbers for several receipts made in one go (the list is not saved yet). */
-  const numberSeq = (prefix: string, existing: string[]) => {
-    const used = [...existing];
-    return () => {
-      const n = nextNumber(prefix, used);
-      used.push(n);
-      return n;
-    };
+  /** Reserves numbers for several documents made in one go (they are not saved yet). */
+  const numberSeq = (table: TableName, prefix: string) => {
+    let ahead = 0;
+    return () => nextDocNumber(ctx.derived(), table, prefix, ++ahead);
   };
 
   const findUnitByNumber = (value: string, exceptId?: string): ScooterUnit | undefined => {
@@ -416,6 +417,21 @@ export function createActions(ctx: ActionCtx) {
     const before = ctx.settings();
     const row = stamp({ ...before, ...patch, id: 'store' }) as ShowroomSettings;
     await ctx.commit([{ table: 'settings', row }, audit('update', 'settings', 'store', 'Changed settings')]);
+  }
+
+  /** Anyone who may enter expenses can add a new expense category on the spot. */
+  async function addExpenseCategory(name: string): Promise<string> {
+    need(can().addExpense, 'add expense categories');
+    const v = name.trim().replace(/\s+/g, ' ');
+    if (!v) fail('Type a category name.');
+    if (v.length > 40) fail('Category name is too long (40 letters at most).');
+    const before = ctx.settings();
+    const list = before.expenseCategories || [];
+    const hit = list.find((c) => c.toLowerCase() === v.toLowerCase());
+    if (hit) return hit;
+    const row = stamp({ ...before, expenseCategories: [...list, v], id: 'store' }) as ShowroomSettings;
+    await ctx.commit([{ table: 'settings', row }, audit('update', 'settings', 'store', `Added expense category ${v}`)]);
+    return v;
   }
 
   // ------------------------------------------------------------------
@@ -1102,7 +1118,7 @@ export function createActions(ctx: ActionCtx) {
     // Receipts: trade-in, customer credit used, money now. The non-installment part of the sale is
     // paid first, so none of these touch the installments.
     const receipts: Payment[] = [];
-    const nextReceipt = numberSeq('R-', ctx.data().payments.map((p) => p.receiptNo));
+    const nextReceipt = numberSeq('payments', 'R-');
     let open = totals.total - (plan ? schedule.reduce((t, s) => t + s.amount, 0) : 0);
     const alloc = (amount: number): PaymentAllocation[] => {
       const x = round2(Math.max(0, Math.min(amount, open)));
@@ -1405,7 +1421,7 @@ export function createActions(ctx: ActionCtx) {
     const sale = input.saleId ? d.saleById.get(input.saleId) : undefined;
     if (input.saleId && !sale) fail('Sale not found.');
     if (sale && (sale.status === 'returned' || sale.status === 'cancelled')) fail('This sale is closed.');
-    const { allocations } = allocateReceipt({ amount, customerId: input.customerId, saleId: input.saleId, data: ctx.data(), derived: d });
+    const { allocations } = allocateReceipt({ amount, customerId: input.customerId, saleId: input.saleId, derived: d });
     const kind: PaymentKind = sale
       ? sale.status === 'booked'
         ? 'booking_token'
@@ -1662,6 +1678,154 @@ export function createActions(ctx: ActionCtx) {
   }
 
   // ------------------------------------------------------------------
+  // Warranty claims
+  // ------------------------------------------------------------------
+
+  async function createWarrantyClaim(input: {
+    /** A scooter claim (a part of it, or the whole scooter). */
+    unitId?: string;
+    /** A spare-part claim: the part and the sale it was sold on. */
+    partId?: string;
+    saleId?: string;
+    qty?: number;
+    part: string;
+    issue: string;
+    date?: string;
+    odometerKm?: number;
+    /** Leave out to follow the warranty check; pass true to accept an expired claim as goodwill. */
+    accepted?: boolean;
+    notes?: string;
+  }): Promise<WarrantyClaim> {
+    need(can().warrantyClaims, 'register warranty claims');
+    const isPart = !!input.partId;
+    const date = input.date || todayStr();
+    if (date > todayStr()) fail('The date cannot be in the future.');
+    const issue = input.issue.trim();
+    if (!issue) fail('Describe the problem.');
+    const km = input.odometerKm !== undefined && Number.isFinite(input.odometerKm) && input.odometerKm >= 0 ? input.odometerKm : undefined;
+    const claims = live(ctx.data().warranty_claims);
+    let part = input.part.trim();
+    let unit: ScooterUnit | undefined;
+    let sale: Sale | undefined;
+    let qty: number | undefined;
+    let cov: ReturnType<typeof claimCoverage>;
+    if (isPart) {
+      const p = ctx.derived().partById.get(input.partId!);
+      if (!p) fail('Spare part not found.');
+      sale = input.saleId ? ctx.derived().saleById.get(input.saleId) : undefined;
+      if (!sale || (sale.status !== 'open' && sale.status !== 'paid')) fail('Choose the completed sale this part was sold on.');
+      const line = sale.lines.find((l) => (l.kind === 'part' || l.kind === 'free') && l.partId === p.id);
+      if (!line) fail(`${p.name} is not on sale ${sale.number}.`);
+      qty = Math.max(1, Math.min(Math.floor(Number(input.qty) || 1), line.qty));
+      part = p.name;
+      if (claims.some((c) => c.partId === p.id && c.saleId === sale!.id && c.status !== 'closed')) fail(`There is already an open claim for ${p.name} on sale ${sale.number}.`);
+      cov = partCoverage(ctx.derived(), p.id, sale.id, date);
+    } else {
+      unit = live(ctx.data().units).find((u) => u.id === input.unitId);
+      if (!unit) fail('Scooter not found.');
+      sale = deliveredSaleOf(unit, ctx.derived());
+      if (!sale) fail('Only a scooter that was delivered to a customer can have a warranty claim.');
+      if (!part) fail('Choose the part that failed.');
+      const u = unit;
+      if (claims.some((c) => c.unitId === u.id && c.status !== 'closed' && c.part.trim().toLowerCase() === part.toLowerCase())) {
+        fail(`There is already an open claim for the ${part} of this scooter.`);
+      }
+      cov = claimCoverage(ctx.derived(), unit, part, date, km);
+    }
+    const a = ctx.actor();
+    const row = stamp({
+      number: numbers.warrantyClaim(),
+      date,
+      branchId: ctx.branchId(),
+      userId: a.userId,
+      userName: a.userName,
+      kind: isPart ? ('part' as const) : ('unit' as const),
+      unitId: unit?.id,
+      partId: isPart ? input.partId : undefined,
+      qty,
+      saleId: sale.id,
+      customerId: sale.customerId,
+      part,
+      issue,
+      odometerKm: km,
+      inWarranty: cov.inWarranty,
+      coverageNote: cov.note,
+      accepted: input.accepted ?? cov.inWarranty,
+      status: 'received' as WarrantyClaimStatus,
+      notes: input.notes?.trim() || undefined,
+    }) as WarrantyClaim;
+    await ctx.commit([
+      { table: 'warranty_claims', row },
+      audit('create', 'warranty_claims', row.id, `Warranty claim ${row.number}: ${part} ${unit ? `of ${unit.chassisNo}` : `x${qty} (sale ${sale.number})`} (${cov.inWarranty ? 'in warranty' : 'out of warranty'})`, undefined, row),
+    ]);
+    return row;
+  }
+
+  async function updateWarrantyClaim(id: string, patch: Partial<WarrantyClaim>): Promise<WarrantyClaim> {
+    need(can().warrantyClaims, 'update warranty claims');
+    const c = ctx.data().warranty_claims.find((x) => x.id === id && !x.isDeleted);
+    if (!c) fail('Warranty claim not found.');
+    const next: WarrantyClaim = { ...c, ...patch };
+    next.issue = (next.issue || '').trim();
+    if (!next.issue) fail('Describe the problem.');
+    const today = todayStr();
+    const moved = patch.status !== undefined && patch.status !== c.status;
+    if (moved) {
+      if (next.status === 'with_supplier' && !next.sentToSupplierDate) next.sentToSupplierDate = today;
+      if (next.status === 'resolved') {
+        if (!next.accepted) fail('This claim is not accepted. Mark it as rejected instead, or accept it as goodwill first.');
+        if (!next.resolution) fail('Say how it was resolved (repaired or replaced).');
+        if (!next.resolvedDate) next.resolvedDate = today;
+      }
+      if (next.status === 'rejected') {
+        if (!(next.resolutionNotes || '').trim()) fail('Write the reason for rejecting this claim.');
+        next.resolution = undefined;
+        if (!next.resolvedDate) next.resolvedDate = today;
+      }
+      if (next.status === 'closed' && !next.closedDate) next.closedDate = today;
+      if (next.status !== 'closed') next.closedDate = undefined;
+    }
+    if (next.sentToSupplierDate && next.sentToSupplierDate < next.date) fail('The supplier date cannot be before the claim date.');
+    if (next.status === 'resolved' && next.resolution === 'replaced' && next.unitId && !next.newSerial?.trim() && /battery|controller|charger/i.test(next.part)) {
+      fail('Enter the serial number of the replacement part.');
+    }
+    const row = stamp(next) as WarrantyClaim;
+    const changes: Change[] = [{ table: 'warranty_claims', row }];
+    // A replaced battery, controller or charger gets its new serial on the scooter, so unit history stays true.
+    const newSerial = row.newSerial?.trim();
+    if (moved && row.status === 'resolved' && row.resolution === 'replaced' && newSerial && row.unitId) {
+      const unit = live(ctx.data().units).find((u) => u.id === row.unitId);
+      if (unit) {
+        const part = row.part.toLowerCase();
+        let nu: ScooterUnit | undefined;
+        if (part.includes('battery')) {
+          const old = row.oldSerial?.trim();
+          const serials = [...unit.batterySerials];
+          const at = old ? serials.findIndex((x) => normSerial(x) === normSerial(old)) : -1;
+          if (at >= 0) serials[at] = newSerial;
+          else serials.push(newSerial);
+          nu = { ...unit, batterySerials: serials };
+        } else if (part.includes('controller')) nu = { ...unit, controllerSerial: newSerial };
+        else if (part.includes('charger')) nu = { ...unit, chargerSerial: newSerial };
+        if (nu) changes.push({ table: 'units', row: stamp(nu) as ScooterUnit });
+      }
+    }
+    changes.push(audit('update', 'warranty_claims', id, moved ? `Warranty claim ${c.number}: ${c.status} -> ${row.status}` : `Edited warranty claim ${c.number}`, c, row));
+    await ctx.commit(changes);
+    return row;
+  }
+
+  async function deleteWarrantyClaim(id: string) {
+    need(can().deleteMasterData, 'delete warranty claims');
+    const c = ctx.data().warranty_claims.find((x) => x.id === id && !x.isDeleted);
+    if (!c) fail('Warranty claim not found.');
+    await ctx.commit([
+      { table: 'warranty_claims', row: stamp({ ...c, isDeleted: true }) as WarrantyClaim },
+      audit('delete', 'warranty_claims', id, `Deleted warranty claim ${c.number}`, c),
+    ]);
+  }
+
+  // ------------------------------------------------------------------
   // Messages (WhatsApp / SMS placeholder)
   // ------------------------------------------------------------------
 
@@ -1769,6 +1933,7 @@ export function createActions(ctx: ActionCtx) {
     saveBranch,
     saveAccount,
     updateSettings,
+    addExpenseCategory,
     validatePurchase,
     createPurchase,
     cancelPurchase,
@@ -1790,6 +1955,9 @@ export function createActions(ctx: ActionCtx) {
     deleteRecurringExpense,
     postRecurringExpense,
     updateRegistration,
+    createWarrantyClaim,
+    updateWarrantyClaim,
+    deleteWarrantyClaim,
     logMessage,
     importCustomers,
     importSuppliers,

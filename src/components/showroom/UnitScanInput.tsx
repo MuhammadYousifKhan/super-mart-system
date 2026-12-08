@@ -54,7 +54,7 @@ export function UnitScanInput({
       })
       .slice(0, 12);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, data.units, derived.modelById, statuses.join(','), modelId, excludeIds.join(',')]);
+  }, [q, data.units, derived, statuses.join(','), modelId, excludeIds.join(',')]);
 
   const pick = (u: ScooterUnit) => {
     onSelect(u);
