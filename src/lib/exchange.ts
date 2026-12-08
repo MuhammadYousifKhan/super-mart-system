@@ -1,5 +1,6 @@
 import type { Order, OrderItem, PaymentMethod } from '@/types/pos';
 import { getOrderBreakdown, getOrderGlobalDiscount } from '@/lib/orderMath';
+import { lineGross, lineQtyLabel, roundQty } from '@/lib/quantity';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -76,16 +77,17 @@ export function getReturnableLines(original: Order, orders: Order[], orderItems:
           : lines.filter((l) => l.item.productSku === back.productSku && l.item.productName === back.productName);
       let left = -back.quantity;
       for (const line of candidates) {
-        const take = Math.min(left, line.sold - line.returned);
+        const take = roundQty(Math.min(left, line.sold - line.returned));
         if (take <= 0) continue;
-        line.returned += take;
-        left -= take;
+        line.returned = roundQty(line.returned + take);
+        left = roundQty(left - take);
         if (left <= 0) break;
       }
     }
   }
 
-  for (const line of lines) line.returnable = Math.max(0, line.sold - line.returned);
+  // Loose goods come back in parts (250 g of a kilo), so quantities are kept at stored precision.
+  for (const line of lines) line.returnable = Math.max(0, roundQty(line.sold - line.returned));
   return lines;
 }
 
@@ -116,6 +118,8 @@ export interface ExchangeNewItem {
   unitCost?: number;
   /** Discount on the whole line, not per unit. */
   discountAmount: number;
+  /** Unit of a loose product, e.g. "Kilograms". */
+  unitName?: string;
 }
 
 /** An exchange order line before it gets its ids. */
@@ -173,18 +177,23 @@ export function computeExchange(args: {
   // Discount (item discount + share of the cart-wide discount) on the first `units` units of a line.
   const discountOn = (item: OrderItem, units: number) => {
     const itemDiscount = item.quantity > 0 ? (item.discountAmount * units) / item.quantity : 0;
-    const net = item.unitPriceAtSale * units - itemDiscount;
+    const net = lineGross(item.unitPriceAtSale, units) - itemDiscount;
     const share = original.subtotal > 0 ? (cartDiscount * net) / original.subtotal : 0;
     return round2(itemDiscount + share);
   };
+  // Tax the bill charged on the first `units` units of a line.
+  const taxOn = (item: OrderItem, units: number) =>
+    round2(((lineGross(item.unitPriceAtSale, units) - discountOn(item, units)) * originalTaxRate) / 100);
 
   const lines: ExchangeLine[] = [];
   let returnedNet = 0;
+  let partReturnTax = 0;
   for (const r of returns) {
     if (!(r.quantity > 0)) continue;
     // Worked out on the running total, so a line returned in several goes refunds exactly what was paid.
     const discount = round2(discountOn(r.item, r.alreadyReturned + r.quantity) - discountOn(r.item, r.alreadyReturned));
-    returnedNet += round2(r.item.unitPriceAtSale * r.quantity - discount);
+    returnedNet += round2(lineGross(r.item.unitPriceAtSale, r.quantity) - discount);
+    partReturnTax += taxOn(r.item, r.alreadyReturned + r.quantity) - taxOn(r.item, r.alreadyReturned);
     lines.push({
       productId: r.item.productId,
       productName: r.item.productName,
@@ -193,13 +202,15 @@ export function computeExchange(args: {
       unitPriceAtSale: r.item.unitPriceAtSale,
       unitCostAtSale: r.item.unitCostAtSale,
       discountAmount: -discount,
+      unitName: r.item.unitName,
+      isCustom: r.item.isCustom,
     });
   }
 
   let newNet = 0;
   for (const n of newItems) {
     if (!(n.quantity > 0)) continue;
-    const gross = n.unitPrice * n.quantity;
+    const gross = lineGross(n.unitPrice, n.quantity);
     const discount = round2(Math.min(Math.max(0, n.discountAmount || 0), gross));
     newNet += round2(gross - discount);
     lines.push({
@@ -210,6 +221,7 @@ export function computeExchange(args: {
       unitPriceAtSale: n.unitPrice,
       unitCostAtSale: n.unitCost,
       discountAmount: discount,
+      unitName: n.unitName,
     });
   }
 
@@ -223,11 +235,14 @@ export function computeExchange(args: {
       returnedNet = round2(originalBreakdown.taxable);
     }
   }
-  const returnedTax = wholeBill ? round2(original.taxAmount) : (returnedNet * originalTaxRate) / 100;
+  // Each side's tax is rounded to the paisa on its own. Rounding only their difference let a
+  // half paisa (tax on Rs 18.75 of loose sugar) show as a stray 0.01 of "new items" on a plain return.
+  // Returned tax also runs on each line's running total, so 125 g + 125 g refunds the tax paid on 250 g.
+  const returnedTax = wholeBill ? round2(original.taxAmount) : round2(partReturnTax);
   newNet = round2(newNet);
   const subtotal = round2(newNet - returnedNet);
   const discountAmount = round2(lines.reduce((sum, l) => sum + l.discountAmount, 0));
-  const taxAmount = round2((newNet * taxRate) / 100 - returnedTax);
+  const taxAmount = round2(round2((newNet * taxRate) / 100) - returnedTax);
   const difference = round2(subtotal + taxAmount);
   const cardFeeRate = paymentMethod === 'card' && difference > 0 ? cardFeePercent || 0 : 0;
   const cardFeeAmount = cardFeeRate > 0 ? round2((difference * cardFeeRate) / 100) : 0;
@@ -257,9 +272,15 @@ const money = (n: number) =>
   `PKR ${Math.abs(n).toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 
 /** One-line description of an exchange for the bill's history, e.g. "returned 1 x Milk; took 1 x Bread; even exchange". */
-export function describeExchange(lines: Array<Pick<OrderItem, 'quantity' | 'productName'>>, totalAmount: number, paymentMethod: PaymentMethod): string {
-  const returned = lines.filter((l) => l.quantity < 0).map((l) => `${-l.quantity} x ${l.productName}`);
-  const taken = lines.filter((l) => l.quantity > 0).map((l) => `${l.quantity} x ${l.productName}`);
+export function describeExchange(
+  lines: Array<Pick<OrderItem, 'quantity' | 'productName' | 'unitName'>>,
+  totalAmount: number,
+  paymentMethod: PaymentMethod
+): string {
+  const returned = lines
+    .filter((l) => l.quantity < 0)
+    .map((l) => `${lineQtyLabel({ quantity: -l.quantity, unitName: l.unitName })} x ${l.productName}`);
+  const taken = lines.filter((l) => l.quantity > 0).map((l) => `${lineQtyLabel(l)} x ${l.productName}`);
   const how = paymentMethod === 'credit' ? 'customer account' : paymentMethod;
   const money_ =
     totalAmount > 0

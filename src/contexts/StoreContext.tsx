@@ -1,4 +1,4 @@
-import { todayLocal, nextDueDate, isValidLocalDate, toLocalISODate } from '@/lib/dates';
+import { todayLocal, nextDueDate, isValidLocalDate, toLocalISODate, withLocalDate } from '@/lib/dates';
 import React, { useState, useEffect, useRef, useCallback, ReactNode, type Dispatch, type SetStateAction } from 'react';
 import {
   Product,
@@ -20,6 +20,10 @@ import {
   SupplierPurchase,
   SupplierPaymentSchedule,
   ScheduleFrequency,
+  ExpenseCategory,
+  Staff,
+  Expense,
+  StaffPayKind,
 } from '@/types/pos';
 import { useAuth } from './useAuth';
 import { StoreContext } from './StoreContextValue';
@@ -37,8 +41,22 @@ import {
   mapSupplier,
   mapSupplierPaymentSchedule,
   mapSupplierPurchase,
+  mapExpenseCategory,
+  mapStaff,
+  mapExpense,
   type CloudSnapshot,
 } from '@/lib/cloudSnapshot';
+import { isValidQty, lineGross, lineQtyLabel, qtyAtLeast, roundQty } from '@/lib/quantity';
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  OTHER_EXPENSE_CATEGORY_ID,
+  SALARY_CATEGORY_ID,
+  expenseCategoryRow,
+  expenseRow,
+  isValidMonth,
+  staffPaymentDescription,
+  staffRow,
+} from '@/lib/expenses';
 import { toast } from 'sonner';
 import {
   applyCustomerLedger,
@@ -100,7 +118,16 @@ export interface BillEditLine {
   unitPrice: number;
   /** Discount on the whole line. */
   discountAmount: number;
+  /** An item not in the product list (no product, no stock). */
+  isCustom?: boolean;
+  /** Cost of one unit of an item not in the product list (blank = its price, i.e. no profit). */
+  unitCost?: number;
+  /** Unit of a loose line, e.g. "Kilograms". */
+  unitName?: string;
 }
+
+/** An expense as typed in. Staff payments set staffId, payKind and (for salaries) salaryMonth. */
+export type ExpenseInput = Omit<Expense, 'id' | 'createdAt' | 'createdById' | 'createdByName' | 'staffName'>;
 
 export interface StoreContextType {
   // Products (the functions returning boolean say whether the change was made; refusals are shown as a toast)
@@ -138,8 +165,13 @@ export interface StoreContextType {
   /** `date` is YYYY-MM-DD; the entry keeps its time of day. Bill entries only allow the description to change. */
   updateCustomerTransaction: (
     id: string,
-    updates: { amount?: number; description?: string; paymentMethod?: 'cash' | 'card'; date?: string }
+    updates: { amount?: number; description?: string; paymentMethod?: 'cash' | 'card'; date?: string; direction?: 'credit' | 'debit' }
   ) => boolean;
+  /**
+   * A khata adjustment typed in by hand: 'credit' adds to what the customer owes, 'debit' takes it
+   * off. `date` is YYYY-MM-DD (today when left out); `details` says why.
+   */
+  addCustomerAdjustment: (input: { customerId: string; direction: 'credit' | 'debit'; amount: number; details: string; date?: string }) => boolean;
   /** Refused for entries that belong to a bill. */
   deleteCustomerTransaction: (id: string) => boolean;
   getCustomerTransactions: (customerId: string) => CustomerTransaction[];
@@ -229,6 +261,8 @@ export interface StoreContextType {
   // Cart
   cart: CartItem[];
   addToCart: (product: Product, quantity?: number) => void;
+  /** Adds an item that is not in the product list. `cost` per unit; blank counts it at no profit. */
+  addCustomItemToCart: (item: { description: string; price: number; quantity: number; cost?: number }) => void;
   updateCartItem: (productId: string, updates: Partial<CartItem>) => void;
   removeFromCart: (productId: string) => void;
   clearCart: () => void;
@@ -248,6 +282,23 @@ export interface StoreContextType {
   calculateTotal: () => number;
   calculateItemDiscount: (item: CartItem) => number;
   calculateGlobalDiscountAmount: () => number;
+
+  // Expenses, staff and salaries. Admins manage everything; other users add day-to-day expenses.
+  expenseCategories: ExpenseCategory[];
+  staff: Staff[];
+  expenses: Expense[];
+  addExpenseCategory: (category: { name: string; description?: string }) => boolean;
+  updateExpenseCategory: (id: string, updates: { name?: string; description?: string }) => boolean;
+  /** Expenses in the category are moved to `replacementId` first; refused when some are and none is given. */
+  deleteExpenseCategory: (id: string, replacementId?: string) => boolean;
+  addStaff: (member: Omit<Staff, 'id' | 'createdAt'>) => boolean;
+  updateStaff: (id: string, updates: Partial<Omit<Staff, 'id' | 'createdAt'>>) => boolean;
+  /** Past payments stay in expenses (with the name they were paid under). */
+  deleteStaff: (id: string) => boolean;
+  addExpense: (expense: ExpenseInput) => boolean;
+  updateExpense: (id: string, updates: Partial<ExpenseInput>) => boolean;
+  deleteExpense: (id: string) => boolean;
+
   manualSync: () => Promise<void>;
   syncStatus: SyncStatus;
 }
@@ -295,7 +346,8 @@ type PendingSyncOperationType =
   | 'product_update'
   | 'product_delete'
   | 'db_writes'
-  | 'stock_movement';
+  | 'stock_movement'
+  | 'expense_add';
 
 interface PendingSyncOperation {
   id: string;
@@ -405,6 +457,8 @@ const orderItemRow = (item: OrderItem) => ({
   unit_price_at_sale: item.unitPriceAtSale,
   unit_cost_at_sale: item.unitCostAtSale ?? null,
   discount_amount: item.discountAmount,
+  unit_name: item.unitName ?? null,
+  is_custom: item.isCustom ?? false,
 });
 type OrderItemRow = ReturnType<typeof orderItemRow>;
 
@@ -549,12 +603,12 @@ const MAX_DATABASE_ERROR_RETRIES = 5;
 const BACKGROUND_REFRESH_MS = 60000;
 const FULL_REFRESH_WHEN_LIVE_MS = 10 * 60000;
 // The database version this app needs (see MULTI_PC_SETUP.sql).
-const REQUIRED_SCHEMA_VERSION = 3;
+const REQUIRED_SCHEMA_VERSION = 4;
 // Tables whose changes on other PCs are applied here as they happen.
 const LIVE_TABLES = [
   'products', 'orders', 'order_items', 'customers', 'customer_transactions', 'customer_reminders',
   'suppliers', 'supplier_purchases', 'supplier_payment_schedules', 'categories', 'units', 'store_settings',
-  'order_edit_logs',
+  'order_edit_logs', 'expense_categories', 'staff', 'expenses',
 ];
 
 interface LiveChange {
@@ -588,6 +642,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [supplierPurchases, setSupplierPurchases] = useState<SupplierPurchase[]>([]);
   const [supplierPaymentSchedules, setSupplierPaymentSchedules] = useState<SupplierPaymentSchedule[]>([]);
   const [orderEditLogs, setOrderEditLogs] = useState<OrderEditLog[]>([]);
+  const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>([]);
+  const [staff, setStaff] = useState<Staff[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   const [pendingSyncOps, setPendingSyncOps] = useState<PendingSyncOperation[]>(() => loadPendingSyncQueue());
   const [loading, setLoading] = useState(true);
   // Local (IndexedDB) copies are only written once the initial load has finished,
@@ -711,6 +768,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             expiry_date: p.expiryDate || null,
             barcode: p.barcode || null,
             barcode_enabled: p.barcodeEnabled || false,
+            sold_loose: p.soldLoose || false,
           },
           { onConflict: 'id' }
         );
@@ -793,6 +851,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             total_charged: t.totalCharged,
             description: t.description,
             created_at: t.createdAt,
+            is_adjustment: t.isAdjustment ?? false,
           },
           { onConflict: 'id' }
         );
@@ -950,6 +1009,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               expiry_date: p.expiryDate || null,
               barcode: p.barcode || null,
               barcode_enabled: p.barcodeEnabled,
+              sold_loose: p.soldLoose || false,
             })),
             { onConflict: 'id' }
           );
@@ -1091,6 +1151,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      case 'expense_add': {
+        // An insert that a retry can't turn into an update: users who aren't admins may add
+        // expenses but not change them. A category or staff member deleted on another PC meanwhile
+        // would make the database refuse the row for ever, so it is saved without that link.
+        const row: Record<string, unknown> = expenseRow((op.payload as { expense: Expense }).expense);
+        const insert = () => supabase.from('expenses').upsert(row, { onConflict: 'id', ignoreDuplicates: true });
+        let { error } = await insert();
+        if (isForeignKeyError(error, 'category_id')) {
+          row.category_id = OTHER_EXPENSE_CATEGORY_ID;
+          ({ error } = await insert());
+        }
+        if (isForeignKeyError(error, 'staff_id')) {
+          row.staff_id = null;
+          ({ error } = await insert());
+        }
+        if (error) throw error;
+        return;
+      }
+
       case 'db_writes': {
         const payload = op.payload as { writes: DbWrite[] };
         // In order: e.g. new bill lines are written before the old ones are removed.
@@ -1214,10 +1293,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const dataRef = useRef({
     products, units, categories, orders, orderItems, settings, customers, customerTransactions,
     customerReminders, suppliers, supplierPurchases, supplierPaymentSchedules, orderEditLogs,
+    expenseCategories, staff, expenses,
   });
   dataRef.current = {
     products, units, categories, orders, orderItems, settings, customers, customerTransactions,
     customerReminders, suppliers, supplierPurchases, supplierPaymentSchedules, orderEditLogs,
+    expenseCategories, staff, expenses,
   };
   const cloudLoadInProgressRef = useRef(false);
   // Bill history entries found only on this PC that were queued for upload this session.
@@ -1245,6 +1326,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (snap.supplierPaymentSchedules && changed(current.supplierPaymentSchedules, snap.supplierPaymentSchedules)) {
       setSupplierPaymentSchedules(snap.supplierPaymentSchedules);
     }
+    // An empty category list means the database hasn't been updated yet: keep the default ones.
+    if (snap.expenseCategories && snap.expenseCategories.length > 0 && changed(current.expenseCategories, snap.expenseCategories)) {
+      setExpenseCategories(snap.expenseCategories);
+    }
+    if (snap.staff && changed(current.staff, snap.staff)) setStaff(snap.staff);
+    if (snap.expenses && changed(current.expenses, snap.expenses)) setExpenses(snap.expenses);
     // Bill history is only ever added to, so entries kept only on this PC (saved before the cloud
     // kept them, or still waiting to upload) are merged in rather than dropped, and uploaded once.
     if (snap.orderEditLogs) {
@@ -1365,6 +1452,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         break;
       case 'units':
         upsert(setUnits, isDelete ? null : (row as unknown as Unit));
+        break;
+      case 'expense_categories':
+        upsert(setExpenseCategories, isDelete ? null : mapExpenseCategory(row));
+        break;
+      case 'staff':
+        upsert(setStaff, isDelete ? null : mapStaff(row));
+        break;
+      case 'expenses':
+        upsert(setExpenses, isDelete ? null : mapExpense(row), true);
         break;
       case 'store_settings':
         if (!isDelete) {
@@ -1511,6 +1607,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setSupplierPurchases(await loadArrayFromDexie('supplierPurchases'));
       setSupplierPaymentSchedules(await loadArrayFromDexie('supplierPaymentSchedules'));
       setOrderEditLogs(await loadArrayFromDexie('orderEditLogs'));
+      // The default expense categories are there from the start (the database seeds the same ones).
+      const dbExpenseCategories: ExpenseCategory[] = await loadArrayFromDexie('expenseCategories');
+      setExpenseCategories(dbExpenseCategories.length ? dbExpenseCategories : DEFAULT_EXPENSE_CATEGORIES);
+      setStaff(await loadArrayFromDexie('staff'));
+      const dbExpenses: Expense[] = await loadArrayFromDexie('expenses');
+      setExpenses(dbExpenses.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
       setIsHydrated(true);
     };
 
@@ -1697,6 +1799,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void saveSettingsToDexie(settings);
   }, [settings, isHydrated]);
 
+  useEffect(() => {
+    if (!isHydrated) return;
+    void saveArrayToDexie('expenseCategories', expenseCategories);
+  }, [expenseCategories, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    void saveArrayToDexie('staff', staff);
+  }, [staff, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    void saveArrayToDexie('expenses', expenses);
+  }, [expenses, isHydrated]);
+
   // Latest master data and ledgers (like productsRef), so a double click or two quick edits in a
   // row never act on a stale copy (e.g. taking the same payment off a balance twice).
   const unitsRef = useRef(units);
@@ -1715,6 +1832,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   supplierPurchasesRef.current = supplierPurchases;
   const supplierPaymentSchedulesRef = useRef(supplierPaymentSchedules);
   supplierPaymentSchedulesRef.current = supplierPaymentSchedules;
+  const expenseCategoriesRef = useRef(expenseCategories);
+  expenseCategoriesRef.current = expenseCategories;
+  const staffRef = useRef(staff);
+  staffRef.current = staff;
+  const expensesRef = useRef(expenses);
+  expensesRef.current = expenses;
 
   // A product must point at a category and unit that exist, or the database rejects it and the
   // change never reaches the cloud.
@@ -1770,7 +1893,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // difference, so sales made meanwhile on the other PC are not wiped out.
     const stockBefore = productsRef.current.find((p) => p.id === id)?.stockQuantity;
     const stockDelta =
-      updates.stockQuantity !== undefined && stockBefore !== undefined ? updates.stockQuantity - stockBefore : 0;
+      updates.stockQuantity !== undefined && stockBefore !== undefined ? roundQty(updates.stockQuantity - stockBefore) : 0;
     productsRef.current = productsRef.current.map((p) => (p.id === id ? { ...p, ...updates } : p));
 
     // Optimistic update
@@ -1791,6 +1914,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (updates.expiryDate !== undefined) dbUpdates.expiry_date = updates.expiryDate || null;
       if (updates.barcode !== undefined) dbUpdates.barcode = updates.barcode || null;
       if (updates.barcodeEnabled !== undefined) dbUpdates.barcode_enabled = updates.barcodeEnabled;
+      if (updates.soldLoose !== undefined) dbUpdates.sold_loose = updates.soldLoose;
 
       if (stockDelta !== 0) {
         enqueuePendingSync('stock_movement', {
@@ -1812,8 +1936,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // database applies once, so sales on several PCs add up instead of overwriting each other.
   const adjustProductStock = (productId: string, delta: number, reason = 'Stock adjusted', orderId?: string) => {
     const current = productsRef.current.find((p) => p.id === productId);
+    delta = roundQty(delta);
     if (!current || delta === 0) return Promise.resolve();
-    const stockQuantity = current.stockQuantity + delta;
+    // Loose goods leave decimals; rounding keeps float noise (0.30000000000000004) out of stock.
+    const stockQuantity = roundQty(current.stockQuantity + delta);
     productsRef.current = productsRef.current.map((p) => (p.id === productId ? { ...p, stockQuantity } : p));
     setProducts((prev) => prev.map((p) => (p.id === productId ? { ...p, stockQuantity } : p)));
 
@@ -2024,19 +2150,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   // Cart calculations
+  // Each line is rounded to the paisa, so "Rs 100 of sugar" at Rs 150/kg comes to exactly Rs 100.
+  // A fixed discount is per unit, as before; on a loose line that means per kg (or litre).
   const calculateItemDiscount = (item: CartItem): number => {
     if (item.discountType === 'percentage') {
-      return (item.product.sellingPrice * item.quantity * item.discountAmount) / 100;
+      return round2((lineGross(item.product.sellingPrice, item.quantity) * item.discountAmount) / 100);
     }
-    return item.discountAmount * item.quantity;
+    return round2(item.discountAmount * item.quantity);
   };
 
   const calculateSubtotal = (): number => {
-    return cart.reduce((sum, item) => {
-      const itemTotal = item.product.sellingPrice * item.quantity;
-      const discount = calculateItemDiscount(item);
-      return sum + itemTotal - discount;
-    }, 0);
+    return round2(
+      cart.reduce((sum, item) => sum + lineGross(item.product.sellingPrice, item.quantity) - calculateItemDiscount(item), 0)
+    );
   };
 
   const calculateGlobalDiscountAmount = (): number => {
@@ -2063,12 +2189,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (existing) {
         return prev.map((item) =>
           item.product.id === product.id
-            ? { ...item, quantity: item.quantity + quantity }
+            ? { ...item, quantity: roundQty(item.quantity + quantity) }
             : item
         );
       }
-      return [...prev, { product, quantity, discountAmount: 0, discountType: 'fixed' }];
+      return [...prev, { product, quantity: roundQty(quantity), discountAmount: 0, discountType: 'fixed' }];
     });
+  };
+
+  // An item that is not in the product list goes on the bill as its own line, with a stand-in
+  // product that exists only in the cart (no stock, never uploaded as a product).
+  const addCustomItemToCart = (item: { description: string; price: number; quantity: number; cost?: number }) => {
+    const id = `custom-${generateId()}`;
+    const product: Product = {
+      id,
+      sku: '',
+      name: item.description.trim(),
+      description: '',
+      categoryId: '',
+      unitId: '',
+      costPrice: item.cost !== undefined && Number.isFinite(item.cost) ? item.cost : item.price,
+      sellingPrice: item.price,
+      stockQuantity: 0,
+      lowStockThreshold: 0,
+      barcodeEnabled: false,
+    };
+    setCart((prev) => [...prev, { product, quantity: roundQty(item.quantity), discountAmount: 0, discountType: 'fixed', isCustom: true }]);
   };
 
   const updateCartItem = (productId: string, updates: Partial<CartItem>) => {
@@ -2133,15 +2279,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isHydrated) return;
     const exists = new Set(products.map((p) => p.id));
-    const gone = cart.filter((item) => !exists.has(item.product.id));
+    // Items not in the product list never had a product, so they stay.
+    const keep = (item: CartItem) => item.isCustom || exists.has(item.product.id);
+    const gone = cart.filter((item) => !keep(item));
     if (gone.length > 0) {
-      setCart((prev) => prev.filter((item) => exists.has(item.product.id)));
+      setCart((prev) => prev.filter(keep));
       toast.warning(`Removed from the sale (deleted from inventory): ${gone.map((item) => item.product.name).join(', ')}`);
     }
-    if (heldCarts.some((h) => h.items.some((item) => !exists.has(item.product.id)))) {
+    if (heldCarts.some((h) => h.items.some((item) => !keep(item)))) {
       setHeldCarts((prev) =>
         prev
-          .map((h) => ({ ...h, items: h.items.filter((item) => exists.has(item.product.id)) }))
+          .map((h) => ({ ...h, items: h.items.filter(keep) }))
           .filter((h) => h.items.length > 0)
       );
     }
@@ -2167,14 +2315,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       throw new Error('A credit sale needs a customer.');
     }
 
-    const subtotal = items.reduce((sum, item) => {
-      const itemTotal = item.product.sellingPrice * item.quantity;
-      const discount =
-        item.discountType === 'percentage'
-          ? (itemTotal * item.discountAmount) / 100
-          : item.discountAmount * item.quantity;
-      return sum + itemTotal - discount;
-    }, 0);
+    const bad = items.find((item) => !isValidQty(item.quantity, !!(item.isCustom || item.product.soldLoose)));
+    if (bad) throw new Error(`Check the quantity of ${bad.product.name}.`);
+
+    // Same maths as the cart (calculateItemDiscount / calculateSubtotal): each line to the paisa.
+    const lineDiscount = (item: CartItem) =>
+      item.discountType === 'percentage'
+        ? round2((lineGross(item.product.sellingPrice, item.quantity) * item.discountAmount) / 100)
+        : round2(item.discountAmount * item.quantity);
+    const subtotal = round2(
+      items.reduce((sum, item) => sum + lineGross(item.product.sellingPrice, item.quantity) - lineDiscount(item), 0)
+    );
 
     const globalDiscountAmt =
       orderGlobalDiscountType === 'percentage'
@@ -2188,8 +2339,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const cardFeeRate = paymentMethod === 'card' ? settings.cardFeePercent : 0;
     const cardFeeAmount = paymentMethod === 'card' && cardFeeRate > 0 ? (baseTotal * cardFeeRate) / 100 : 0;
 
-    const totalAmount = baseTotal + cardFeeAmount;
-    const changeGiven = amountTendered ? amountTendered - totalAmount : undefined;
+    // To the paisa, as the checkout screen shows it.
+    const totalAmount = round2(baseTotal + cardFeeAmount);
+    const changeGiven = amountTendered ? round2(amountTendered - totalAmount) : undefined;
 
     const order: Order = {
       id: generateId(),
@@ -2198,11 +2350,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       cashierName: user?.fullName || 'Unknown',
       subtotal,
       taxAmount,
-      discountAmount: globalDiscountAmt + items.reduce((sum, item) => {
-        return sum + (item.discountType === 'percentage'
-          ? (item.product.sellingPrice * item.quantity * item.discountAmount) / 100
-          : item.discountAmount * item.quantity);
-      }, 0),
+      discountAmount: globalDiscountAmt + items.reduce((sum, item) => sum + lineDiscount(item), 0),
       totalAmount,
       cardFeeAmount: cardFeeAmount || undefined,
       cardFeeRate: cardFeeRate || undefined,
@@ -2220,25 +2368,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const newOrderItems: OrderItem[] = items.map((item) => ({
       id: generateId(),
       orderId: order.id,
-      productId: item.product.id,
+      // An item not in the product list has no product to link to.
+      productId: item.isCustom ? '' : item.product.id,
       productName: item.product.name,
-      productSku: item.product.sku,
+      productSku: item.isCustom ? '' : item.product.sku,
       quantity: item.quantity,
       unitPriceAtSale: item.product.sellingPrice,
       unitCostAtSale: item.product.costPrice,
-      discountAmount:
-        item.discountType === 'percentage'
-          ? (item.product.sellingPrice * item.quantity * item.discountAmount) / 100
-          : item.discountAmount * item.quantity,
+      discountAmount: lineDiscount(item),
+      unitName: !item.isCustom && item.product.soldLoose ? unitsRef.current.find((u) => u.id === item.product.unitId)?.name : undefined,
+      isCustom: item.isCustom || undefined,
     }));
 
     // Optimistic update
     setOrders((prev) => [order, ...prev]);
     setOrderItems((prev) => [...prev, ...newOrderItems]);
 
-    // Update stock from the current level (the cart's product copy may be out of date)
+    // Update stock from the current level (the cart's product copy may be out of date).
+    // Items not in the product list have no stock.
     items.forEach((item) => {
-      void adjustProductStock(item.product.id, -item.quantity, 'Sale', order.id);
+      if (!item.isCustom) void adjustProductStock(item.product.id, -item.quantity, 'Sale', order.id);
     });
 
     // If credit sale with customer, add credit transaction (Digi Khata)
@@ -2411,8 +2560,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast.error('Bill must have at least one item');
       return false;
     }
+    // Loose goods and items not in the product list can have any quantity; everything else whole units.
+    const lineIsLoose = (i: BillEditLine) =>
+      !!(i.isCustom || i.unitName || (i.productId && productsRef.current.find((p) => p.id === i.productId)?.soldLoose));
     const badLine = newItems.find(
-      (i) => !Number.isInteger(i.quantity) || i.quantity < 1 || !(i.unitPrice >= 0) || !(i.discountAmount >= 0)
+      (i) =>
+        !isValidQty(i.quantity, lineIsLoose(i)) ||
+        !(i.unitPrice >= 0) ||
+        !(i.discountAmount >= 0) ||
+        (i.isCustom && !i.productName.trim())
     );
     if (badLine) {
       toast.error(`Check the quantity, price and discount of ${badLine.productName}`);
@@ -2442,18 +2598,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const ni of newItems) {
       const existing = sourceOf(ni);
       if (!existing) {
-        changes.push(`Added ${ni.productName} (×${ni.quantity})`);
+        changes.push(`Added ${ni.productName} (×${lineQtyLabel(ni)})`);
         continue;
       }
       keptLines.add(existing.id);
       const diffs: string[] = [];
-      if (existing.quantity !== ni.quantity) diffs.push(`qty: ${existing.quantity}→${ni.quantity}`);
+      if (existing.productName !== ni.productName) diffs.push(`name: "${existing.productName}"→"${ni.productName}"`);
+      if (existing.quantity !== ni.quantity) diffs.push(`qty: ${lineQtyLabel(existing)}→${lineQtyLabel(ni)}`);
       if (existing.unitPriceAtSale !== ni.unitPrice) diffs.push(`price: ${existing.unitPriceAtSale}→${ni.unitPrice}`);
       if (existing.discountAmount !== ni.discountAmount) diffs.push(`discount: ${existing.discountAmount}→${ni.discountAmount}`);
       if (diffs.length > 0) changes.push(`${ni.productName}: ${diffs.join(', ')}`);
     }
     for (const oi of oldItems) {
-      if (!keptLines.has(oi.id)) changes.push(`Removed ${oi.productName} (×${oi.quantity})`);
+      if (!keptLines.has(oi.id)) changes.push(`Removed ${oi.productName} (×${lineQtyLabel(oi)})`);
     }
     if ((finalClientName || '') !== (existingOrder.clientName || '')) {
       changes.push(`Client name: "${existingOrder.clientName || ''}" → "${finalClientName || ''}"`);
@@ -2481,7 +2638,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!settings.allowNegativeStock) {
       for (const [productId, delta] of stockDeltas) {
         const product = productsRef.current.find((p) => p.id === productId);
-        if (product && delta < 0 && product.stockQuantity + delta < 0) {
+        if (product && delta < 0 && !qtyAtLeast(product.stockQuantity, -delta)) {
           toast.error(`Insufficient stock for ${product.name}`);
           return false;
         }
@@ -2489,7 +2646,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     for (const [productId, delta] of stockDeltas) {
-      if (delta !== 0) await adjustProductStock(productId, delta, 'Bill edited', id);
+      if (roundQty(delta) !== 0) await adjustProductStock(productId, delta, 'Bill edited', id);
     }
 
     // --- Recalculate totals (keeps the bill's cart-wide discount and the tax rate it was sold with) ---
@@ -2525,7 +2682,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // --- New lines ---
     const newOrderItems: OrderItem[] = newItems.map((item) => {
       const source = sourceOf(item);
-      const product = item.productId ? productsRef.current.find((p) => p.id === item.productId) : undefined;
+      const product = !item.isCustom && item.productId ? productsRef.current.find((p) => p.id === item.productId) : undefined;
+      if (item.isCustom) {
+        return {
+          id: generateId(),
+          orderId: id,
+          productId: '',
+          productName: item.productName.trim(),
+          productSku: '',
+          quantity: roundQty(item.quantity),
+          unitPriceAtSale: item.unitPrice,
+          // Blank cost counts the item at no profit.
+          unitCostAtSale: item.unitCost ?? source?.unitCostAtSale ?? item.unitPrice,
+          discountAmount: item.discountAmount,
+          isCustom: true,
+        };
+      }
       return {
         id: generateId(),
         orderId: id,
@@ -2533,11 +2705,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         productId: product ? item.productId : '',
         productName: item.productName,
         productSku: item.productSku,
-        quantity: item.quantity,
+        quantity: roundQty(item.quantity),
         unitPriceAtSale: item.unitPrice,
         // Keep the cost recorded when the bill was made; only newly added products use today's cost.
         unitCostAtSale: source?.unitCostAtSale ?? product?.costPrice,
         discountAmount: item.discountAmount,
+        unitName:
+          item.unitName ?? source?.unitName ?? (product?.soldLoose ? unitsRef.current.find((u) => u.id === product.unitId)?.name : undefined),
       };
     });
 
@@ -2607,8 +2781,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!quantity) continue;
       const line = returnable.find((l) => l.item.id === itemId);
       if (!line) throw new Error('A returned item is not on this bill.');
-      if (!Number.isInteger(quantity) || quantity < 0 || quantity > line.returnable) {
-        throw new Error(`Only ${line.returnable} x ${line.item.productName} can be returned.`);
+      const loose = !!(line.item.unitName || line.item.isCustom || productsRef.current.find((p) => p.id === line.item.productId)?.soldLoose);
+      if (!isValidQty(quantity, loose) || !qtyAtLeast(line.returnable, quantity)) {
+        throw new Error(`Only ${lineQtyLabel({ quantity: line.returnable, unitName: line.item.unitName })} x ${line.item.productName} can be returned.`);
       }
       returnInputs.push({ item: line.item, alreadyReturned: line.returned, quantity });
     }
@@ -2620,17 +2795,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!n.quantity) continue;
       const product = productsRef.current.find((p) => p.id === n.productId);
       if (!product) throw new Error('A new item is no longer in the product list.');
-      if (!Number.isInteger(n.quantity) || n.quantity < 0 || !(n.unitPrice >= 0) || !(n.discountAmount >= 0)) {
+      if (!isValidQty(n.quantity, !!product.soldLoose) || !(n.unitPrice >= 0) || !(n.discountAmount >= 0)) {
         throw new Error(`Check the quantity, price and discount of ${product.name}.`);
       }
       newInputs.push({
         productId: product.id,
         productName: product.name,
         productSku: product.sku,
-        quantity: n.quantity,
+        quantity: roundQty(n.quantity),
         unitPrice: n.unitPrice,
         unitCost: product.costPrice,
         discountAmount: n.discountAmount,
+        unitName: product.soldLoose ? unitsRef.current.find((u) => u.id === product.unitId)?.name : undefined,
       });
     }
 
@@ -2643,7 +2819,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       for (const n of newInputs) deltas.set(n.productId, (deltas.get(n.productId) || 0) - n.quantity);
       for (const [productId, delta] of deltas) {
         const product = productsRef.current.find((p) => p.id === productId);
-        if (product && delta < 0 && product.stockQuantity + delta < 0) {
+        if (product && delta < 0 && !qtyAtLeast(product.stockQuantity, -delta)) {
           throw new Error(`Insufficient stock for ${product.name}.`);
         }
       }
@@ -2855,17 +3031,76 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   /**
+   * A khata adjustment typed in by hand (an old balance, a discount, a correction ...). A credit is
+   * saved like a credit sale and a debit like a payment, so totals follow from it everywhere
+   * (also in the database and on PCs still running the previous app version).
+   */
+  const addCustomerAdjustment = (input: {
+    customerId: string;
+    direction: 'credit' | 'debit';
+    amount: number;
+    details: string;
+    date?: string;
+  }): boolean => {
+    if (!customersRef.current.some((c) => c.id === input.customerId)) {
+      toast.error('Customer not found');
+      return false;
+    }
+    if (!isValidAmount(input.amount)) {
+      toast.error('Enter an amount above 0 with at most 2 decimals');
+      return false;
+    }
+    const details = input.details.trim();
+    if (!details) {
+      toast.error('Write what the adjustment is for');
+      return false;
+    }
+    const type = input.direction === 'credit' ? 'credit' : 'payment';
+    if (isCreditReversal({ type, description: details })) {
+      toast.error(REVERSAL_WORDING_ERROR);
+      return false;
+    }
+    if (input.date !== undefined && (!isValidLocalDate(input.date) || input.date > todayLocal())) {
+      toast.error('Enter a valid date (not in the future)');
+      return false;
+    }
+    const now = new Date().toISOString();
+    const transaction: CustomerTransaction = {
+      id: generateId(),
+      customerId: input.customerId,
+      type,
+      amount: round2(input.amount),
+      description: details,
+      createdAt: input.date && input.date !== todayLocal() ? withLocalDate(now, input.date) : now,
+      isAdjustment: true,
+    };
+    customerTransactionsRef.current = [...customerTransactionsRef.current, transaction];
+    setCustomerTransactions((prev) => [...prev, transaction]);
+    setCustomers((prev) =>
+      prev.map((c) => (c.id === input.customerId ? applyCustomerLedger(c, { added: [transaction] }) : c))
+    );
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      enqueuePendingSync(type === 'credit' ? 'customer_credit' : 'customer_payment', { transaction });
+    }
+    return true;
+  };
+
+  /**
    * Edits a customer ledger entry: amount, payment method, date (the calendar day; the time of day
-   * is kept) and description. Entries that belong to a bill (credit sales and their reversals) only
+   * is kept) and description. An adjustment can also change direction (credit / debit). Entries that belong to a bill (credit sales and their reversals) only
    * allow the description to change: their amount follows the bill, which is edited or cancelled
    * from POS → Manage Bills.
    */
   const updateCustomerTransaction = (
     id: string,
-    updates: { amount?: number; description?: string; paymentMethod?: 'cash' | 'card'; date?: string }
+    updates: { amount?: number; description?: string; paymentMethod?: 'cash' | 'card'; date?: string; direction?: 'credit' | 'debit' }
   ): boolean => {
     const old = customerTransactionsRef.current.find((t) => t.id === id);
     if (!old) return false;
+    if (old.isAdjustment && updates.description !== undefined && !updates.description.trim()) {
+      toast.error('Write what the adjustment is for');
+      return false;
+    }
 
     if (updates.amount !== undefined && !isValidAmount(updates.amount)) {
       toast.error('Enter an amount above 0 with at most 2 decimals');
@@ -3208,15 +3443,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const receivedQuantities = new Map<string, number>();
 
     for (const item of input.items) {
-      const quantity = Math.floor(item.quantity);
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        toast.error('Each item quantity must be at least 1');
-        return false;
-      }
-
       const originalProduct = productsRef.current.find((p) => p.id === item.productId);
       if (!originalProduct) {
         toast.error('One or more products were not found');
+        return false;
+      }
+      // Loose goods can arrive in any amount (25.5 kg); everything else in whole units.
+      const quantity = roundQty(item.quantity);
+      if (!isValidQty(quantity, !!originalProduct.soldLoose)) {
+        toast.error(
+          originalProduct.soldLoose
+            ? `Enter a quantity above 0 for ${originalProduct.name}`
+            : `Enter a whole number of at least 1 for ${originalProduct.name}`
+        );
         return false;
       }
 
@@ -3262,7 +3501,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const targetIndex = productsToUpdate.findIndex(p => p.id === targetProduct!.id);
       productsToUpdate[targetIndex] = {
         ...productsToUpdate[targetIndex],
-        stockQuantity: productsToUpdate[targetIndex].stockQuantity + quantity,
+        stockQuantity: roundQty(productsToUpdate[targetIndex].stockQuantity + quantity),
         costPrice: resolvedUnitCost,
       };
       
@@ -3491,6 +3730,290 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
+  // ------------------------------------------------------------------
+  // Expenses, categories, staff and salaries
+  // ------------------------------------------------------------------
+  const isAdminUser = user?.role === 'admin';
+  const refuseUnlessAdmin = (what: string): boolean => {
+    if (isAdminUser) return false;
+    toast.error(`Only an admin can ${what}.`);
+    return true;
+  };
+
+  const addExpenseCategory = (category: { name: string; description?: string }): boolean => {
+    if (refuseUnlessAdmin('add expense categories')) return false;
+    const name = category.name.trim();
+    if (!name) {
+      toast.error('Category name is required');
+      return false;
+    }
+    if (expenseCategoriesRef.current.some((c) => sameName(c.name, name))) {
+      toast.error(`A category called "${name}" already exists`);
+      return false;
+    }
+    const next: ExpenseCategory = {
+      id: generateId(),
+      name,
+      description: category.description?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    expenseCategoriesRef.current = [...expenseCategoriesRef.current, next];
+    setExpenseCategories(expenseCategoriesRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      enqueuePendingSync('db_writes', { writes: [{ table: 'expense_categories', kind: 'upsert', rows: expenseCategoryRow(next) }] });
+    }
+    return true;
+  };
+
+  const updateExpenseCategory = (id: string, updates: { name?: string; description?: string }): boolean => {
+    if (refuseUnlessAdmin('change expense categories')) return false;
+    const current = expenseCategoriesRef.current.find((c) => c.id === id);
+    if (!current) return false;
+    const next: ExpenseCategory = { ...current };
+    if (updates.name !== undefined) {
+      const name = updates.name.trim();
+      if (!name) {
+        toast.error('Category name is required');
+        return false;
+      }
+      if (expenseCategoriesRef.current.some((c) => c.id !== id && sameName(c.name, name))) {
+        toast.error(`A category called "${name}" already exists`);
+        return false;
+      }
+      next.name = name;
+    }
+    if (updates.description !== undefined) next.description = updates.description.trim() || undefined;
+    expenseCategoriesRef.current = expenseCategoriesRef.current.map((c) => (c.id === id ? next : c));
+    setExpenseCategories(expenseCategoriesRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      // Upserted whole: a default category that only exists on this device so far is created.
+      enqueuePendingSync('db_writes', { writes: [{ table: 'expense_categories', kind: 'upsert', rows: expenseCategoryRow(next) }] });
+    }
+    return true;
+  };
+
+  /** Deletes a category, moving its expenses to `replacementId` first (the database refuses otherwise). */
+  const deleteExpenseCategory = (id: string, replacementId?: string): boolean => {
+    if (refuseUnlessAdmin('delete expense categories')) return false;
+    const current = expenseCategoriesRef.current.find((c) => c.id === id);
+    if (!current) return false;
+    if (current.isSystem) {
+      toast.error(`"${current.name}" is needed by the app and can't be deleted (it can be renamed).`);
+      return false;
+    }
+    const target =
+      replacementId && replacementId !== id && expenseCategoriesRef.current.some((c) => c.id === replacementId)
+        ? replacementId
+        : undefined;
+    const inUse = expensesRef.current.filter((e) => e.categoryId === id).length;
+    if (inUse > 0 && !target) {
+      toast.error(`${inUse} expense${inUse === 1 ? '' : 's'} use this category. Choose another category for them first.`);
+      return false;
+    }
+    if (target) {
+      expensesRef.current = expensesRef.current.map((e) => (e.categoryId === id ? { ...e, categoryId: target } : e));
+      setExpenses(expensesRef.current);
+    }
+    expenseCategoriesRef.current = expenseCategoriesRef.current.filter((c) => c.id !== id);
+    setExpenseCategories(expenseCategoriesRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      // The expenses move first (also any another PC added), then the category goes.
+      const writes: DbWrite[] = [];
+      if (target) writes.push({ table: 'expenses', kind: 'update', values: { category_id: target }, eq: ['category_id', id] });
+      writes.push({ table: 'expense_categories', kind: 'delete', eq: ['id', id] });
+      enqueuePendingSync('db_writes', { writes });
+    }
+    return true;
+  };
+
+  /** Checks a staff record; returns it tidied up, or null after showing why it can't be saved. */
+  const cleanStaff = (member: Omit<Staff, 'id' | 'createdAt'>): Omit<Staff, 'id' | 'createdAt'> | null => {
+    const name = member.name.trim();
+    if (!name) {
+      toast.error('Staff name is required');
+      return null;
+    }
+    if (member.payType !== 'monthly' && member.payType !== 'daily') {
+      toast.error('Choose monthly salary or daily wage');
+      return null;
+    }
+    if (!Number.isFinite(member.payRate) || member.payRate < 0 || round2(member.payRate) !== member.payRate) {
+      toast.error(member.payType === 'daily' ? 'Enter a valid daily wage' : 'Enter a valid monthly salary');
+      return null;
+    }
+    if (member.joiningDate && !isValidLocalDate(member.joiningDate)) {
+      toast.error('Enter a valid joining date');
+      return null;
+    }
+    return {
+      name,
+      phone: member.phone?.trim() || undefined,
+      cnic: member.cnic?.trim() || undefined,
+      designation: member.designation?.trim() || undefined,
+      payType: member.payType,
+      payRate: member.payRate,
+      joiningDate: member.joiningDate || undefined,
+      isActive: member.isActive !== false,
+      notes: member.notes?.trim() || undefined,
+    };
+  };
+
+  const addStaff = (member: Omit<Staff, 'id' | 'createdAt'>): boolean => {
+    if (refuseUnlessAdmin('add staff')) return false;
+    const clean = cleanStaff(member);
+    if (!clean) return false;
+    const next: Staff = { ...clean, id: generateId(), createdAt: new Date().toISOString() };
+    staffRef.current = [...staffRef.current, next];
+    setStaff(staffRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      enqueuePendingSync('db_writes', { writes: [{ table: 'staff', kind: 'upsert', rows: staffRow(next) }] });
+    }
+    return true;
+  };
+
+  const updateStaff = (id: string, updates: Partial<Omit<Staff, 'id' | 'createdAt'>>): boolean => {
+    if (refuseUnlessAdmin('change staff')) return false;
+    const current = staffRef.current.find((s) => s.id === id);
+    if (!current) return false;
+    const clean = cleanStaff({ ...current, ...updates });
+    if (!clean) return false;
+    const next: Staff = { ...current, ...clean };
+    staffRef.current = staffRef.current.map((s) => (s.id === id ? next : s));
+    setStaff(staffRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      const { id: _id, created_at: _createdAt, ...values } = staffRow(next);
+      enqueuePendingSync('db_writes', { writes: [{ table: 'staff', kind: 'update', values, eq: ['id', id] }] });
+    }
+    return true;
+  };
+
+  // Payments already made stay in expenses with the name they were paid under; the database
+  // clears their link to the staff member (on delete set null), and so does this device.
+  const deleteStaff = (id: string): boolean => {
+    if (refuseUnlessAdmin('delete staff')) return false;
+    if (!staffRef.current.some((s) => s.id === id)) return false;
+    staffRef.current = staffRef.current.filter((s) => s.id !== id);
+    setStaff(staffRef.current);
+    if (expensesRef.current.some((e) => e.staffId === id)) {
+      expensesRef.current = expensesRef.current.map((e) => (e.staffId === id ? { ...e, staffId: undefined } : e));
+      setExpenses(expensesRef.current);
+    }
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      enqueuePendingSync('db_writes', { writes: [{ table: 'staff', kind: 'delete', eq: ['id', id] }] });
+    }
+    return true;
+  };
+
+  /**
+   * Checks an expense (a new one, or an existing one with changes applied) and fills in what
+   * follows from it. Returns null after showing why it can't be saved.
+   */
+  const cleanExpense = (input: ExpenseInput, existing?: Expense): Omit<Expense, 'id' | 'createdAt' | 'createdById' | 'createdByName'> | null => {
+    if (!expenseCategoriesRef.current.some((c) => c.id === input.categoryId)) {
+      toast.error('Choose a category');
+      return null;
+    }
+    if (!isValidAmount(input.amount)) {
+      toast.error('Enter an amount above 0 with at most 2 decimals');
+      return null;
+    }
+    if (!isValidLocalDate(input.date) || input.date > todayLocal()) {
+      toast.error('Enter a valid date (not in the future)');
+      return null;
+    }
+    let staffName: string | undefined;
+    let payKind = input.payKind;
+    let salaryMonth = input.salaryMonth;
+    let daysWorked = input.daysWorked;
+    if (input.staffId) {
+      const member = staffRef.current.find((s) => s.id === input.staffId);
+      if (!member && input.staffId !== existing?.staffId) {
+        toast.error('Staff member not found');
+        return null;
+      }
+      staffName = member?.name ?? existing?.staffName;
+      if (!payKind) payKind = member?.payType === 'daily' ? 'wage' : 'salary';
+      if (!(['salary', 'advance', 'bonus', 'wage'] as StaffPayKind[]).includes(payKind)) {
+        toast.error('Choose what the payment is for');
+        return null;
+      }
+      if (!salaryMonth) salaryMonth = input.date.slice(0, 7);
+      if (!isValidMonth(salaryMonth)) {
+        toast.error('Choose the month the payment is for');
+        return null;
+      }
+      if (daysWorked !== undefined && daysWorked !== null && !(Number.isFinite(daysWorked) && daysWorked > 0)) {
+        toast.error('Enter the number of days worked');
+        return null;
+      }
+    } else {
+      payKind = undefined;
+      salaryMonth = undefined;
+      daysWorked = undefined;
+    }
+    const category = expenseCategoriesRef.current.find((c) => c.id === input.categoryId);
+    const description =
+      input.description?.trim() ||
+      (input.staffId && staffName && payKind ? staffPaymentDescription(staffName, payKind, { salaryMonth, daysWorked }) : category?.name || 'Expense');
+    return {
+      categoryId: input.categoryId,
+      amount: round2(input.amount),
+      date: input.date,
+      description,
+      paymentMethod: input.paymentMethod,
+      staffId: input.staffId || undefined,
+      staffName,
+      payKind,
+      salaryMonth,
+      daysWorked: daysWorked ?? undefined,
+    };
+  };
+
+  const addExpense = (input: ExpenseInput): boolean => {
+    // Day-to-day expenses can be added by anyone; staff pay only by an admin.
+    if (input.staffId && refuseUnlessAdmin('pay staff')) return false;
+    const clean = cleanExpense({ ...input, categoryId: input.staffId ? input.categoryId || SALARY_CATEGORY_ID : input.categoryId });
+    if (!clean) return false;
+    const next: Expense = {
+      ...clean,
+      id: generateId(),
+      createdAt: new Date().toISOString(),
+      createdById: user?.id,
+      createdByName: user?.fullName || user?.email,
+    };
+    expensesRef.current = [next, ...expensesRef.current];
+    setExpenses(expensesRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) enqueuePendingSync('expense_add', { expense: next });
+    return true;
+  };
+
+  const updateExpense = (id: string, updates: Partial<ExpenseInput>): boolean => {
+    if (refuseUnlessAdmin('change expenses')) return false;
+    const current = expensesRef.current.find((e) => e.id === id);
+    if (!current) return false;
+    const clean = cleanExpense({ ...current, ...updates }, current);
+    if (!clean) return false;
+    const next: Expense = { ...current, ...clean };
+    expensesRef.current = expensesRef.current.map((e) => (e.id === id ? next : e));
+    setExpenses(expensesRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      const { id: _id, created_at: _createdAt, created_by_id: _by, created_by_name: _byName, ...values } = expenseRow(next);
+      enqueuePendingSync('db_writes', { writes: [{ table: 'expenses', kind: 'update', values, eq: ['id', id] }] });
+    }
+    return true;
+  };
+
+  const deleteExpense = (id: string): boolean => {
+    if (refuseUnlessAdmin('delete expenses')) return false;
+    if (!expensesRef.current.some((e) => e.id === id)) return false;
+    expensesRef.current = expensesRef.current.filter((e) => e.id !== id);
+    setExpenses(expensesRef.current);
+    if (import.meta.env.VITE_SUPABASE_URL) {
+      enqueuePendingSync('db_writes', { writes: [{ table: 'expenses', kind: 'delete', eq: ['id', id] }] });
+    }
+    return true;
+  };
+
   // Helper to add credit transaction when creating credit order. (Always uploaded: it used to be
   // skipped when the customer was not in this render's list, e.g. one added a moment before.)
   const addCreditTransaction = async (customerId: string, orderId: string, amount: number) => {
@@ -3580,6 +4103,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         deleteCustomer,
         getCustomerById,
         addCustomerPayment,
+        addCustomerAdjustment,
         updateCustomerTransaction,
         deleteCustomerTransaction,
         getCustomerTransactions,
@@ -3623,6 +4147,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         updateSettings,
         cart,
         addToCart,
+        addCustomItemToCart,
         updateCartItem,
         removeFromCart,
         clearCart,
@@ -3638,6 +4163,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         calculateTotal,
         calculateItemDiscount,
         calculateGlobalDiscountAmount,
+        expenseCategories,
+        staff,
+        expenses,
+        addExpenseCategory,
+        updateExpenseCategory,
+        deleteExpenseCategory,
+        addStaff,
+        updateStaff,
+        deleteStaff,
+        addExpense,
+        updateExpense,
+        deleteExpense,
         manualSync,
         syncStatus,
       }}

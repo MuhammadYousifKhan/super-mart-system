@@ -21,6 +21,8 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Banknote, CreditCard, ArrowLeftRight, UserCheck, Building2, Smartphone, User } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatPKR } from '@/pages/Analytics';
+import { SearchableSelect } from '@/components/common/SearchableSelect';
+import { qtyAtLeast, round2 } from '@/lib/quantity';
 
 // cardFeePercent is now retrieved from settings in useStore hook
 
@@ -58,12 +60,14 @@ export function CheckoutModal({ open, onOpenChange, onComplete }: CheckoutModalP
   // Card fee calculation (UI) - based on store settings
   const cardFeeRate = settings.cardFeePercent;
   const cardFee = paymentMethod === 'card' && cardFeeRate > 0 ? (total * cardFeeRate) / 100 : 0;
-  const finalTotal = total + cardFee;
-  const change = tendered - finalTotal;
+  // Compared to the paisa: loose goods can make totals like 37.50, and float noise must not
+  // make an exact cash payment look short.
+  const finalTotal = round2(total + cardFee);
+  const change = round2(tendered - finalTotal);
 
   const canProceed = () => {
     if (paymentMethod === 'cash') {
-      return tendered >= finalTotal;
+      return round2(tendered) >= finalTotal;
     }
     if (paymentMethod === 'credit') {
       // Credit sale must be linked to an existing customer for ledger tracking
@@ -77,9 +81,11 @@ export function CheckoutModal({ open, onOpenChange, onComplete }: CheckoutModalP
 
   const handleComplete = async () => {
     for (const item of cart) {
+      // Items not in the system have no stock to check.
+      if (item.isCustom) continue;
       // Check against current stock: the cart's product copy may be older than a stock change.
       const liveStock = products.find((p) => p.id === item.product.id)?.stockQuantity ?? item.product.stockQuantity;
-      if (liveStock < item.quantity && !settings.allowNegativeStock) {
+      if (!qtyAtLeast(liveStock, item.quantity) && !settings.allowNegativeStock) {
         toast.error(`Insufficient stock for ${item.product.name}`);
         return;
       }
@@ -142,10 +148,10 @@ export function CheckoutModal({ open, onOpenChange, onComplete }: CheckoutModalP
   };
 
   const quickAmounts = [
-    total,
-    Math.ceil(total / 100) * 100,
-    Math.ceil(total / 500) * 500,
-    Math.ceil(total / 1000) * 1000,
+    finalTotal,
+    Math.ceil(finalTotal / 100) * 100,
+    Math.ceil(finalTotal / 500) * 500,
+    Math.ceil(finalTotal / 1000) * 1000,
   ].filter((v, i, a) => a.indexOf(v) === i);
 
   return (
@@ -224,7 +230,7 @@ export function CheckoutModal({ open, onOpenChange, onComplete }: CheckoutModalP
                   onChange={(e) => setAmountTendered(e.target.value)}
                   placeholder="0"
                   min="0"
-                  step="1"
+                  step="0.01"
                   className="text-lg h-12 mt-1"
                   autoFocus
                 />
@@ -238,7 +244,7 @@ export function CheckoutModal({ open, onOpenChange, onComplete }: CheckoutModalP
                     size="sm"
                     onClick={() => setAmountTendered(amount.toString())}
                   >
-                    {amount >= 1000 ? `${(amount/1000).toFixed(0)}k` : amount}
+                    {amount >= 1000 && Number.isInteger(amount / 1000) ? `${amount / 1000}k` : amount.toLocaleString('en-PK', { maximumFractionDigits: 2 })}
                   </Button>
                 ))}
               </div>
@@ -300,27 +306,20 @@ export function CheckoutModal({ open, onOpenChange, onComplete }: CheckoutModalP
               {customers.length > 0 && (
                 <div className="space-y-2">
                   <Label className="text-sm">Select Existing Customer <span className="text-destructive">*</span></Label>
-                  <Select value={selectedCustomerId} onValueChange={setSelectedCustomerId}>
-                    <SelectTrigger className="bg-background">
-                      <SelectValue placeholder="Select a customer" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {customers.map((customer) => (
-                        <SelectItem key={customer.id} value={customer.id}>
-                          <div className="flex items-center gap-2">
-                            <User className="w-4 h-4 text-muted-foreground" />
-                            <span>{customer.name}</span>
-                            <span className="text-muted-foreground">({customer.phone})</span>
-                            {customer.balance > 0 && (
-                              <span className="text-xs text-red-500 ml-2">
-                                Balance: Rs. {customer.balance.toLocaleString()}
-                              </span>
-                            )}
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={selectedCustomerId}
+                    onChange={setSelectedCustomerId}
+                    placeholder="Search or select a customer"
+                    searchPlaceholder="Name, phone or NIC..."
+                    emptyText="No customer found"
+                    className="bg-background"
+                    options={customers.map((customer) => ({
+                      value: customer.id,
+                      label: customer.name,
+                      hint: `${customer.phone}${customer.balance > 0 ? ` · Balance Rs. ${customer.balance.toLocaleString()}` : ''}`,
+                      keywords: customer.nic,
+                    }))}
+                  />
                   
                   {selectedCustomerId && (
                     <div className="p-2 rounded bg-background/50 text-xs">

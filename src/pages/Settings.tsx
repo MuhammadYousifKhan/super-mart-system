@@ -30,6 +30,8 @@ import {
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import { ThermalPrinterSettings } from '@/components/settings/ThermalPrinterSettings';
+import { SearchInput } from '@/components/common/SearchInput';
+import { matchesSearch } from '@/lib/search';
 import { useState, useRef, useEffect } from 'react';
 import type { UserCredentials, UserRole } from '@/types/pos';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -79,6 +81,7 @@ export default function Settings() {
     role: 'cashier' as UserRole,
   });
   const [userBusy, setUserBusy] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
   // Password reset for another user
   const [passwordTarget, setPasswordTarget] = useState<{ email: string; fullName: string } | null>(null);
   const [passwordForm, setPasswordForm] = useState({ password: '', confirmPassword: '' });
@@ -532,8 +535,19 @@ export default function Settings() {
                 <CardDescription>Staff accounts for every PC. Adding or changing users needs internet.</CardDescription>
               </CardHeader>
               <CardContent>
+                {getUsers().length > 3 && (
+                  <SearchInput
+                    value={userSearch}
+                    onChange={setUserSearch}
+                    placeholder="Search users by name, email or role..."
+                    className="mb-3"
+                  />
+                )}
                 <div className="space-y-3">
-                  {getUsers().map((u) => (
+                  {getUsers().filter((u) => matchesSearch(userSearch, u.fullName, u.email, u.role)).length === 0 && (
+                    <p className="text-sm text-muted-foreground">No user matches this search.</p>
+                  )}
+                  {getUsers().filter((u) => matchesSearch(userSearch, u.fullName, u.email, u.role)).map((u) => (
                     <div
                       key={u.email}
                       className="flex items-center justify-between p-4 rounded-lg bg-muted/30 border border-border/50"

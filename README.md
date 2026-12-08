@@ -8,6 +8,11 @@ A futuristic, high-tech Point of Sale (POS) system built with React, Vite, Tailw
 - 🛒 **POS Terminal**: Fast product search, barcode scanning support, and cart management.
 - 📦 **Inventory Management**: Track stock levels, low stock alerts, and product categories.
 - 📊 **Analytics**: Sales reporting and insights.
+- ⚖️ **Loose goods**: sell items stocked per kg or litre by weight (½ kg, 250 g) or by rupee amount (Rs 100 of sugar).
+- 🧾 **Items not in the app**: add a description and price to a bill; it counts in the total but touches no stock.
+- 📒 **Customer khata adjustments**: a manual Credit (owes more) or Debit (owes less) entry with details.
+- 💸 **Expenses**: your own expense categories, staff list, monthly salaries (with advances and bonuses) and daily wages; net profit after expenses in Analytics and Reports.
+- 🔎 **Search** on every list, and searchable pickers for customers, suppliers and products.
 - ☁️ **Cloud Database**: Real-time data persistence using Supabase.
 - 📱 **Responsive**: Works on desktop and tablet devices.
 
@@ -54,6 +59,12 @@ npm install
 4.  **After updating the app**: if the sidebar says the database needs an update, run
     `MULTI_PC_SETUP.sql` again. Until then, sales and other changes are kept on the PC and upload
     once it has been run.
+
+    **Database version 4** (expenses, staff and salaries; loose quantities; items not in the app;
+    khata adjustments) needs this: run `MULTI_PC_SETUP.sql` once after updating. It changes stock and
+    sale quantities from whole numbers to decimals (existing figures stay the same), adds the
+    `expense_categories`, `staff` and `expenses` tables with their default categories, and is safe to
+    run more than once.
 
 ### 4. Environment Configuration
 

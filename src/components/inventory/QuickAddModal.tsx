@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { formatQty, isValidQty, parseQty, roundQty, trimNumber } from '@/lib/quantity';
 
 interface QuickAddModalProps {
   open: boolean;
@@ -17,10 +18,13 @@ interface QuickAddModalProps {
 }
 
 export function QuickAddModal({ open, onOpenChange }: QuickAddModalProps) {
-  const { products, adjustProductStock } = useStore();
+  const { products, units, adjustProductStock } = useStore();
   const [sku, setSku] = useState('');
   const [quantity, setQuantity] = useState('');
   const [foundProduct, setFoundProduct] = useState<typeof products[0] | null>(null);
+  const loose = !!foundProduct?.soldLoose;
+  const unit = foundProduct ? units.find((u) => u.id === foundProduct.unitId) : undefined;
+  const showQty = (q: number) => (loose ? formatQty(q, unit) : trimNumber(q));
 
   const handleSkuChange = (value: string) => {
     setSku(value);
@@ -39,16 +43,17 @@ export function QuickAddModal({ open, onOpenChange }: QuickAddModalProps) {
     e.preventDefault();
     if (!foundProduct || !quantity) return;
 
-    const addQty = parseInt(quantity, 10);
-    if (isNaN(addQty) || addQty <= 0) {
-      toast.error('Invalid quantity');
+    const typed = parseQty(quantity);
+    const addQty = typed === null ? NaN : roundQty(typed);
+    if (!isValidQty(addQty, loose)) {
+      toast.error(loose ? 'Enter a quantity above zero' : 'Enter a whole number of at least 1');
       return;
     }
 
     // Adds to the stock as it is now, so sales made while this dialog was open are kept.
     void adjustProductStock(foundProduct.id, addQty, 'Quick add');
 
-    toast.success(`Added ${addQty} units to ${foundProduct.name}`);
+    toast.success(`Added ${loose ? showQty(addQty) : `${addQty} units`} to ${foundProduct.name}`);
     setSku('');
     setQuantity('');
     setFoundProduct(null);
@@ -78,7 +83,7 @@ export function QuickAddModal({ open, onOpenChange }: QuickAddModalProps) {
             <div className="p-3 bg-muted rounded-lg">
               <p className="font-medium">{foundProduct.name}</p>
               <p className="text-sm text-muted-foreground">
-                Current stock: {foundProduct.stockQuantity}
+                Current stock: {showQty(foundProduct.stockQuantity)}
               </p>
             </div>
           )}
@@ -88,15 +93,19 @@ export function QuickAddModal({ open, onOpenChange }: QuickAddModalProps) {
           )}
 
           <div className="space-y-2">
-            <Label htmlFor="quick-qty">Quantity to Add</Label>
+            <Label htmlFor="quick-qty">Quantity to Add{loose && unit ? ` (in ${unit.name})` : ''}</Label>
             <Input
               id="quick-qty"
               type="number"
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
-              min="1"
+              min={loose ? 0 : 1}
+              step={loose ? 'any' : 1}
               disabled={!foundProduct}
             />
+            {loose && parseQty(quantity) !== null && (parseQty(quantity) ?? 0) > 0 && (
+              <p className="text-xs text-muted-foreground">= {showQty(parseQty(quantity) ?? 0)}</p>
+            )}
           </div>
 
           <Button type="submit" className="w-full" disabled={!foundProduct || !quantity}>

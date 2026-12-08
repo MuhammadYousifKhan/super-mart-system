@@ -8,6 +8,29 @@ export const isCreditReversal = (t: Pick<CustomerTransaction, 'type' | 'descript
   t.type === 'payment' && /^credit reversal/i.test(t.description || '');
 
 /**
+ * Direction of a khata adjustment: a credit adds to what the customer owes (stored as type
+ * 'credit'), a debit takes it off (stored as type 'payment'), so the totals and the database
+ * trigger treat them like a credit sale and a payment.
+ */
+export const adjustmentDirection = (t: Pick<CustomerTransaction, 'type'>): 'credit' | 'debit' =>
+  t.type === 'credit' ? 'credit' : 'debit';
+
+export const adjustmentType = (direction: 'credit' | 'debit'): CustomerTransaction['type'] =>
+  direction === 'credit' ? 'credit' : 'payment';
+
+/** How a ledger entry is labelled on screen and in print. */
+export function customerEntryKind(t: Pick<CustomerTransaction, 'type' | 'description' | 'isAdjustment' | 'orderId'>):
+  | 'Credit sale'
+  | 'Credit reversal'
+  | 'Payment'
+  | 'Adjustment (credit)'
+  | 'Adjustment (debit)' {
+  if (t.isAdjustment) return t.type === 'credit' ? 'Adjustment (credit)' : 'Adjustment (debit)';
+  if (t.type === 'credit') return 'Credit sale';
+  return isCreditReversal(t) ? 'Credit reversal' : 'Payment';
+}
+
+/**
  * What one customer ledger entry does to the customer's totals. Same rules as the database
  * trigger pos_customer_tx_totals (MULTI_PC_SETUP.sql), so the figures on screen always match
  * the ones the database keeps:
@@ -95,11 +118,31 @@ export function customerPaymentCharges(
  */
 export function editedCustomerTransaction(
   old: CustomerTransaction,
-  updates: { amount?: number; description?: string; paymentMethod?: 'cash' | 'card'; date?: string },
+  updates: { amount?: number; description?: string; paymentMethod?: 'cash' | 'card'; date?: string; direction?: 'credit' | 'debit' },
   cardFeePercent: number
 ): { next: CustomerTransaction; dbUpdates: Record<string, unknown> } {
   const amount = updates.amount !== undefined ? round2(updates.amount) : old.amount;
   const description = updates.description?.trim() || old.description;
+  // Only an adjustment can change direction (credit <-> debit); it never has a payment method or fee.
+  const type = old.isAdjustment && updates.direction ? adjustmentType(updates.direction) : old.type;
+  if (old.isAdjustment) {
+    const next: CustomerTransaction = {
+      ...old,
+      type,
+      amount,
+      description,
+      createdAt:
+        updates.date !== undefined && updates.date !== toLocalISODate(new Date(old.createdAt))
+          ? withLocalDate(old.createdAt, updates.date)
+          : old.createdAt,
+    };
+    const dbUpdates: Record<string, unknown> = {};
+    if (type !== old.type) dbUpdates.type = type;
+    if (amount !== old.amount) dbUpdates.amount = amount;
+    if (description !== old.description) dbUpdates.description = description;
+    if (next.createdAt !== old.createdAt) dbUpdates.created_at = next.createdAt;
+    return { next, dbUpdates };
+  }
   const paymentMethod = old.type === 'payment' ? updates.paymentMethod ?? old.paymentMethod : old.paymentMethod;
   const createdAt =
     updates.date !== undefined && updates.date !== toLocalISODate(new Date(old.createdAt))

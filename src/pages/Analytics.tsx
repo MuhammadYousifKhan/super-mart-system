@@ -86,17 +86,21 @@ import { Order, OrderItem } from '@/types/pos';
 import { Receipt as ReceiptComponent, printOrderReceipt } from '@/components/pos/Receipt';
 import { exchangeShareLines, getExchangeBreakdown, getOrderBreakdown, type ExchangeReceiptLine } from '@/lib/orderMath';
 import { billNumber, isExchangeOrder } from '@/lib/exchange';
+import { lineGross, lineQtyLabel, linePriceLabel } from '@/lib/quantity';
 
 const COLORS = ['hsl(217, 91%, 50%)', 'hsl(142, 76%, 36%)', 'hsl(38, 92%, 50%)', 'hsl(280, 65%, 60%)', 'hsl(0, 72%, 51%)'];
 
 type FilterPeriod = 'today' | 'week' | 'month' | 'year' | 'custom';
 
+/** "PKR 1,250", or "PKR 37.50" when there are paisa (loose goods sold by weight or by amount). */
 export function formatPKR(amount: number): string {
-  return `PKR ${amount.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  const rounded = Math.round(amount * 100) / 100;
+  const decimals = Number.isInteger(rounded) ? 0 : 2;
+  return `PKR ${rounded.toLocaleString('en-PK', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 }
 
 export default function Analytics() {
-  const { orders, orderItems, products, categories, settings, getOrderItems, customers, getCustomerById } = useStore();
+  const { orders, orderItems, products, categories, settings, getOrderItems, customers, getCustomerById, expenses } = useStore();
   const [filterPeriod, setFilterPeriod] = useState<FilterPeriod>('month');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [showBillModal, setShowBillModal] = useState(false);
@@ -107,10 +111,9 @@ export default function Analytics() {
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
 
-  // Orders in the selected period, including cancelled ones (shown in the list, excluded from totals).
-  const periodOrders = useMemo(() => {
-    const filtered = orders.filter((o) => {
-      const date = parseISO(o.createdAt);
+  // Whether a moment falls in the selected period (orders by time; expenses by their local date).
+  const inPeriod = useMemo(() => {
+    return (date: Date) => {
       switch (filterPeriod) {
         case 'today': return isToday(date);
         case 'week': return isThisWeek(date, { weekStartsOn: 1 });
@@ -127,10 +130,23 @@ export default function Analytics() {
         }
         default: return true;
       }
-    });
+    };
+  }, [filterPeriod, customStartDate, customEndDate]);
 
-    return filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [orders, filterPeriod, customStartDate, customEndDate]);
+  // Orders in the selected period, including cancelled ones (shown in the list, excluded from totals).
+  const periodOrders = useMemo(
+    () =>
+      orders
+        .filter((o) => inPeriod(parseISO(o.createdAt)))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+    [orders, inPeriod]
+  );
+
+  // Shop expenses (rent, bills, salaries ...) paid in the period; taken off the profit.
+  const periodExpenses = useMemo(
+    () => Math.round(expenses.reduce((s, e) => (inPeriod(parseISO(e.date)) ? s + e.amount : s), 0) * 100) / 100,
+    [expenses, inPeriod]
+  );
 
   // Cancelled/refunded bills don't count as sales.
   const filteredOrders = useMemo(() => periodOrders.filter((o) => o.status !== 'refunded'), [periodOrders]);
@@ -173,11 +189,13 @@ export default function Analytics() {
 
     // What customers had paid (before tax) for goods they brought back; already taken off netSales.
     const returnsNet = filteredItems.reduce(
-      (sum, item) => (item.quantity < 0 ? sum - (item.unitPriceAtSale * item.quantity - item.discountAmount) : sum),
+      (sum, item) => (item.quantity < 0 ? sum - (lineGross(item.unitPriceAtSale, item.quantity) - item.discountAmount) : sum),
       0
     );
 
-    const netProfit = netSales - totalCost;
+    // Gross profit on goods sold; net profit is what is left after the period's expenses.
+    const grossProfit = netSales - totalCost;
+    const netProfit = grossProfit - periodExpenses;
     const saleRevenue = saleOrders.reduce((s, o) => s + o.totalAmount, 0);
     const avgBasket = saleOrders.length > 0 ? saleRevenue / saleOrders.length : 0;
     
@@ -207,6 +225,7 @@ export default function Analytics() {
     return {
       revenue,
       netSales,
+      grossProfit,
       netProfit,
       totalCost,
       returnsNet,
@@ -220,7 +239,7 @@ export default function Analytics() {
       creditDue,
       creditPaid,
     };
-  }, [filteredOrders, saleOrders, orderItems, products, getCustomerById]);
+  }, [filteredOrders, saleOrders, orderItems, products, getCustomerById, periodExpenses]);
 
   const salesByHour = useMemo(() => {
     const hours: Record<number, number> = {};
@@ -245,10 +264,12 @@ export default function Analytics() {
     const filteredOrderIds = new Set(filteredOrders.map(o => o.id));
 
     orderItems.filter(item => filteredOrderIds.has(item.orderId)).forEach((item) => {
-      const product = products.find((p) => p.id === item.productId);
-      if (product) {
-        const catName = categories.find((c) => c.id === product.categoryId)?.name || 'Other';
-        catSales[catName] = (catSales[catName] || 0) + item.unitPriceAtSale * item.quantity - item.discountAmount;
+      const product = item.isCustom ? undefined : products.find((p) => p.id === item.productId);
+      if (product || item.isCustom) {
+        const catName = item.isCustom
+          ? 'Items not in system'
+          : categories.find((c) => c.id === product?.categoryId)?.name || 'Other';
+        catSales[catName] = (catSales[catName] || 0) + lineGross(item.unitPriceAtSale, item.quantity) - item.discountAmount;
       }
     });
 
@@ -341,7 +362,7 @@ export default function Analytics() {
     if (order.clientName) text += `Customer: ${order.clientName}\n`;
 text += `\n*Items:*\n`;
     items.forEach((item) => {
-      text += `${item.quantity}x ${item.productName} - ${formatPKR(item.unitPriceAtSale * item.quantity)}\n`;
+      text += `${lineQtyLabel(item)}${item.unitName ? '' : 'x'} ${item.productName} - ${formatPKR(lineGross(item.unitPriceAtSale, item.quantity))}\n`;
     });
     const breakdown = getOrderBreakdown(order, items);
     text += `\nSubtotal: ${formatPKR(breakdown.subtotal)}\n`;
@@ -361,6 +382,8 @@ text += `\n*Items:*\n`;
       generatedAt: format(new Date(), 'dd MMMM yyyy HH:mm'),
       stats: {
         totalRevenue: formatPKR(stats.revenue),
+        grossProfit: formatPKR(stats.grossProfit),
+        expenses: formatPKR(periodExpenses),
         netProfit: formatPKR(stats.netProfit),
         totalTransactions: stats.totalTransactions,
         averageBasket: formatPKR(stats.avgBasket),
@@ -535,7 +558,14 @@ text += `\n*Items:*\n`;
                 <TrendingUp className="w-4 h-4 text-green-600 dark:text-green-400" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold text-green-600 dark:text-green-400">{formatPKR(stats.netProfit)}</div>
+                <div
+                  className={`text-2xl font-bold ${stats.netProfit < 0 ? 'text-destructive' : 'text-green-600 dark:text-green-400'}`}
+                >
+                  {formatPKR(stats.netProfit)}
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Gross {formatPKR(stats.grossProfit)} − expenses {formatPKR(periodExpenses)}
+                </p>
               </CardContent>
             </Card>
             <Card>
@@ -807,13 +837,23 @@ text += `\n*Items:*\n`;
                     <span className="font-medium">{formatPKR(stats.totalCost)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Net Profit</span>
-                    <span className="font-medium text-success">{formatPKR(stats.netProfit)}</span>
+                    <span className="text-muted-foreground">Gross Profit</span>
+                    <span className="font-medium text-success">{formatPKR(stats.grossProfit)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Profit Margin</span>
+                    <span className="text-muted-foreground">Gross Margin</span>
                     <span className="font-medium">
-                      {stats.netSales > 0 ? ((stats.netProfit / stats.netSales) * 100).toFixed(1) : 0}%
+                      {stats.netSales > 0 ? ((stats.grossProfit / stats.netSales) * 100).toFixed(1) : 0}%
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Expenses</span>
+                    <span className="font-medium text-destructive">{formatPKR(periodExpenses)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Net Profit (after expenses)</span>
+                    <span className={`font-medium ${stats.netProfit < 0 ? 'text-destructive' : 'text-success'}`}>
+                      {formatPKR(stats.netProfit)}
                     </span>
                   </div>
                   {stats.exchanges > 0 && (
@@ -897,7 +937,12 @@ text += `\n*Items:*\n`;
                     <span className="font-medium">
                       {orderItems.filter(item => 
                         filteredOrders.some(o => o.id === item.orderId)
-                      ).reduce((sum, item) => sum + item.quantity, 0)}
+                      // A loose sale (500 g of sugar) counts as one item; part of it coming back doesn't take a whole item off.
+                      ).reduce(
+                        (sum, item) =>
+                          sum + (item.unitName || !Number.isInteger(item.quantity) ? (item.quantity > 0 ? 1 : 0) : item.quantity),
+                        0
+                      )}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -1003,13 +1048,13 @@ text += `\n*Items:*\n`;
                             <TableCell>
                               <div>
                                 <p className="font-medium">{item.productName}</p>
-                                <p className="text-xs text-muted-foreground">{item.productSku}</p>
+                                <p className="text-xs text-muted-foreground">{item.isCustom ? 'Not in system' : item.productSku}</p>
                               </div>
                             </TableCell>
-                            <TableCell className="text-center">{item.quantity}</TableCell>
-                            <TableCell className="text-right">{formatPKR(item.unitPriceAtSale)}</TableCell>
+                            <TableCell className="text-center">{lineQtyLabel(item)}</TableCell>
+                            <TableCell className="text-right">{linePriceLabel(item, formatPKR)}</TableCell>
                             <TableCell className="text-right font-medium">
-                              {formatPKR(item.unitPriceAtSale * item.quantity)}
+                              {formatPKR(lineGross(item.unitPriceAtSale, item.quantity))}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -1131,13 +1176,13 @@ function ExchangeBillDetails({ order, items }: { order: Order; items: OrderItem[
               <div>
                 <p className="font-medium">{l.item.productName}</p>
                 <p className="text-xs text-muted-foreground">
-                  {l.item.productSku}
+                  {l.item.isCustom ? 'Not in system' : l.item.productSku}
                   {l.discount > 0.005 && ` - less discount ${formatPKR(l.discount)}`}
                 </p>
               </div>
             </TableCell>
-            <TableCell className="text-center">{l.quantity}</TableCell>
-            <TableCell className="text-right">{formatPKR(l.item.unitPriceAtSale)}</TableCell>
+            <TableCell className="text-center">{lineQtyLabel({ quantity: l.quantity, unitName: l.item.unitName })}</TableCell>
+            <TableCell className="text-right">{linePriceLabel(l.item, formatPKR)}</TableCell>
             <TableCell className={`text-right font-medium ${returned ? 'text-destructive' : ''}`}>
               {returned ? '-' : ''}
               {formatPKR(l.net)}

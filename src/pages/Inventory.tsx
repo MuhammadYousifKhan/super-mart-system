@@ -51,7 +51,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Plus, Trash2, Search, ArrowUpDown, Package, FolderOpen, Edit, X } from 'lucide-react';
+import { Plus, Trash2, ArrowUpDown, Package, FolderOpen, Edit, X } from 'lucide-react';
 import { ProductForm } from '@/components/inventory/ProductForm';
 import { QuickAddModal } from '@/components/inventory/QuickAddModal';
 import { ReceiveSupplierStockModal } from '@/components/inventory/ReceiveSupplierStockModal';
@@ -59,6 +59,9 @@ import { UnitsModal } from '@/components/inventory/UnitsModal';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { formatPKR } from '@/pages/Analytics';
+import { SearchInput } from '@/components/common/SearchInput';
+import { matchesSearch } from '@/lib/search';
+import { formatQty, trimNumber, unitShort } from '@/lib/quantity';
 
 export default function Inventory() {
   const { products, units, categories, suppliers, cart, heldCarts, deleteProducts, addCategory, updateCategory, deleteCategory } =
@@ -79,6 +82,7 @@ export default function Inventory() {
   const [deleteCategoryId, setDeleteCategoryId] = useState<string | null>(null);
   const [replacementCategoryId, setReplacementCategoryId] = useState('');
   const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
+  const [categorySearch, setCategorySearch] = useState('');
 
   const getCategoryName = (categoryId: string) => {
     return categories.find((c) => c.id === categoryId)?.name || 'Unknown';
@@ -156,6 +160,16 @@ export default function Inventory() {
             <ArrowUpDown className="ml-2 h-3 w-3" />
           </Button>
         ),
+        cell: ({ row }) => (
+          <span className="flex items-center gap-2">
+            {row.original.name}
+            {row.original.soldLoose && (
+              <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-primary/40 text-primary" title="Sold by weight or rupee amount">
+                Loose
+              </Badge>
+            )}
+          </span>
+        ),
       },
       {
         accessorKey: 'categoryId',
@@ -195,7 +209,9 @@ export default function Inventory() {
                 status === 'ok' && 'stock-ok'
               )}
             >
-              {product.stockQuantity}
+              {product.soldLoose
+                ? formatQty(product.stockQuantity, units.find((u) => u.id === product.unitId))
+                : trimNumber(product.stockQuantity)}
             </span>
           );
         },
@@ -208,7 +224,12 @@ export default function Inventory() {
       {
         accessorKey: 'sellingPrice',
         header: 'Price',
-        cell: ({ row }) => formatPKR(row.getValue('sellingPrice') as number),
+        cell: ({ row }) => {
+          const price = formatPKR(row.getValue('sellingPrice') as number);
+          if (!row.original.soldLoose) return price;
+          const unit = units.find((u) => u.id === row.original.unitId);
+          return unit ? `${price}/${unitShort(unit)}` : price;
+        },
       },
       {
         accessorKey: 'expiryDate',
@@ -280,6 +301,20 @@ export default function Inventory() {
     },
     onSortingChange: setSorting,
     onGlobalFilterChange: setGlobalFilter,
+    // Matches what people see in the table (category and unit names, not their ids); every word typed must match.
+    globalFilterFn: (row, _columnId, query: string) => {
+      const p = row.original;
+      return matchesSearch(
+        query,
+        p.sku,
+        p.name,
+        p.barcode,
+        p.description,
+        getCategoryName(p.categoryId),
+        getUnitName(p.unitId),
+        p.soldLoose ? 'loose' : ''
+      );
+    },
     onRowSelectionChange: setRowSelection,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
@@ -377,6 +412,8 @@ export default function Inventory() {
     setCategoryForm({ name: category.name, description: category.description });
   };
 
+  const shownCategories = categories.filter((c) => matchesSearch(categorySearch, c.name, c.description));
+
   const cancelEditCategory = () => {
     setEditingCategory(null);
     setCategoryForm({ name: '', description: '' });
@@ -438,15 +475,12 @@ export default function Inventory() {
       </div>
 
       <div className="flex items-center gap-4 mb-4">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <Input
-            placeholder="Search by SKU or name..."
-            value={globalFilter}
-            onChange={(e) => setGlobalFilter(e.target.value)}
-            className="pl-10"
-          />
-        </div>
+        <SearchInput
+          placeholder="Search by name, SKU, barcode, category or unit..."
+          value={globalFilter}
+          onChange={setGlobalFilter}
+          className="flex-1 max-w-md"
+        />
         {selectedCount > 0 && (
           <Button variant="destructive" size="sm" onClick={handleBulkDelete}>
             <Trash2 className="w-4 h-4 mr-2" />
@@ -600,6 +634,14 @@ export default function Inventory() {
           </div>
 
           {/* Categories List */}
+          {categories.length > 5 && (
+            <SearchInput
+              value={categorySearch}
+              onChange={setCategorySearch}
+              placeholder="Search categories..."
+              resultCount={{ shown: shownCategories.length, total: categories.length }}
+            />
+          )}
           <div className="border rounded-lg max-h-[300px] overflow-y-auto">
             <Table>
               <TableHeader>
@@ -617,8 +659,14 @@ export default function Inventory() {
                       No categories yet. Add your first category above.
                     </TableCell>
                   </TableRow>
+                ) : shownCategories.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={4} className="text-center text-muted-foreground py-8">
+                      No category matches "{categorySearch}".
+                    </TableCell>
+                  </TableRow>
                 ) : (
-                  categories.map((category) => {
+                  shownCategories.map((category) => {
                     const productCount = products.filter(p => p.categoryId === category.id).length;
                     return (
                       <TableRow key={category.id}>

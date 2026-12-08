@@ -12,6 +12,7 @@ import { GlobalDiscountInput } from '@/components/pos/GlobalDiscountInput';
 import { formatPKR } from '@/pages/Analytics';
 import { ShoppingCart, Pause, Trash2, CreditCard } from 'lucide-react';
 import { toast } from 'sonner';
+import { cartPieceCount } from '@/lib/quantity';
 
 interface CartDrawerProps {
   open: boolean;
@@ -47,7 +48,7 @@ export function CartDrawer({ open, onOpenChange, onCheckout }: CartDrawerProps) 
         <SheetHeader className="p-4 border-b">
           <SheetTitle className="flex items-center gap-2">
             <ShoppingCart className="w-5 h-5" />
-            Cart ({cart.reduce((sum, item) => sum + item.quantity, 0)} items)
+            Cart ({cartPieceCount(cart)} items)
           </SheetTitle>
         </SheetHeader>
 

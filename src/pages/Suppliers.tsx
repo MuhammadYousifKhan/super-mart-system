@@ -46,6 +46,9 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
+import { SearchInput } from '@/components/common/SearchInput';
+import { matchesSearch } from '@/lib/search';
+import { SearchableSelect } from '@/components/common/SearchableSelect';
 import { Building2, Plus, ReceiptText, CalendarClock, CalendarDays, Wrench, CheckCircle2, Printer, Trash2, Edit2 } from 'lucide-react';
 
 function formatPKR(amount: number) {
@@ -76,6 +79,8 @@ export default function Suppliers() {
 
   const [activeTab, setActiveTab] = useState('records');
   const [search, setSearch] = useState('');
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [scheduleSearch, setScheduleSearch] = useState('');
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [showDateRangeDialog, setShowDateRangeDialog] = useState(false);
 
@@ -143,17 +148,47 @@ export default function Suppliers() {
     ok: boolean;
   } | null>(null);
 
-  const filteredSuppliers = useMemo(() => {
-    const query = search.toLowerCase().trim();
-    if (!query) return suppliers;
-    return suppliers.filter((s) =>
-      s.name.toLowerCase().includes(query) ||
-      s.phone.includes(query) ||
-      (s.contactPerson || '').toLowerCase().includes(query)
-    );
-  }, [suppliers, search]);
+  const filteredSuppliers = useMemo(
+    () => suppliers.filter((s) => matchesSearch(search, s.name, s.phone, s.contactPerson, s.address)),
+    [suppliers, search]
+  );
+
+  const supplierOptions = useMemo(
+    () =>
+      [...suppliers]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((s) => ({ value: s.id, label: s.name, hint: [s.phone, s.contactPerson].filter(Boolean).join(' · ') || undefined })),
+    [suppliers]
+  );
 
   const selectedSupplier = selectedSupplierId ? getSupplierById(selectedSupplierId) : undefined;
+
+  const shownLedgerEntries = (selectedSupplierId && selectedSupplierId !== 'all'
+    ? getSupplierPurchases(selectedSupplierId)
+    : supplierPurchases
+  ).filter((p) =>
+    matchesSearch(
+      ledgerSearch,
+      p.description,
+      p.invoiceNumber,
+      getSupplierById(p.supplierId)?.name,
+      p.purchaseDate,
+      Math.abs(p.amount),
+      p.amount < 0 ? 'payment' : 'invoice purchase'
+    )
+  );
+
+  const shownSchedules = supplierPaymentSchedules.filter((s) =>
+    matchesSearch(
+      scheduleSearch,
+      getSupplierById(s.supplierId)?.name,
+      s.note,
+      s.frequency,
+      s.nextPaymentDate,
+      s.amount,
+      s.isActive ? 'active' : 'paused'
+    )
+  );
   const dueSchedules = getDueSupplierPaymentSchedules();
 
   const openCreateSupplier = () => {
@@ -855,10 +890,11 @@ export default function Suppliers() {
               <CardDescription>Manage supplier profiles and balances</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <Input
-                placeholder="Search suppliers by name, phone, or contact person"
+              <SearchInput
+                placeholder="Search suppliers by name, phone, contact person or address"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={setSearch}
+                resultCount={{ shown: filteredSuppliers.length, total: suppliers.length }}
               />
 
               <div className="border rounded-md overflow-x-auto">
@@ -923,16 +959,14 @@ export default function Suppliers() {
             <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Supplier</Label>
-                <Select value={purchaseForm.supplierId} onValueChange={(value) => setPurchaseForm({ ...purchaseForm, supplierId: value })}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select supplier" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {suppliers.map((supplier) => (
-                      <SelectItem key={supplier.id} value={supplier.id}>{supplier.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={purchaseForm.supplierId}
+                  onChange={(value) => setPurchaseForm({ ...purchaseForm, supplierId: value })}
+                  options={supplierOptions}
+                  placeholder="Select supplier"
+                  searchPlaceholder="Supplier name or phone..."
+                  emptyText="No supplier found"
+                />
               </div>
               <div className="space-y-2">
                 <Label>Entry Type</Label>
@@ -991,19 +1025,27 @@ export default function Suppliers() {
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="space-y-2">
-                <Label>Filter by Supplier</Label>
-                <Select value={selectedSupplierId} onValueChange={setSelectedSupplierId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="All suppliers" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All suppliers</SelectItem>
-                    {suppliers.map((supplier) => (
-                      <SelectItem key={supplier.id} value={supplier.id}>{supplier.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>Filter by Supplier</Label>
+                  <SearchableSelect
+                    value={selectedSupplierId}
+                    onChange={setSelectedSupplierId}
+                    options={supplierOptions}
+                    noneLabel="All suppliers"
+                    placeholder="All suppliers"
+                    searchPlaceholder="Supplier name or phone..."
+                    emptyText="No supplier found"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Search entries</Label>
+                  <SearchInput
+                    value={ledgerSearch}
+                    onChange={setLedgerSearch}
+                    placeholder="Description, invoice, supplier, amount, date..."
+                  />
+                </div>
               </div>
               <div className="border rounded-md overflow-x-auto">
                 <Table>
@@ -1019,10 +1061,14 @@ export default function Suppliers() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(selectedSupplierId && selectedSupplierId !== 'all'
-                      ? getSupplierPurchases(selectedSupplierId)
-                      : supplierPurchases
-                    ).map((purchase) => (
+                    {shownLedgerEntries.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                          {ledgerSearch.trim() ? 'No entry matches this search' : 'No entries yet'}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {shownLedgerEntries.map((purchase) => (
                       <TableRow key={purchase.id}>
                         <TableCell>{purchase.purchaseDate}</TableCell>
                         <TableCell>
@@ -1060,16 +1106,14 @@ export default function Suppliers() {
             <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Supplier</Label>
-                <Select value={scheduleForm.supplierId} onValueChange={(value) => setScheduleForm({ ...scheduleForm, supplierId: value })}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select supplier" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {suppliers.map((supplier) => (
-                      <SelectItem key={supplier.id} value={supplier.id}>{supplier.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={scheduleForm.supplierId}
+                  onChange={(value) => setScheduleForm({ ...scheduleForm, supplierId: value })}
+                  options={supplierOptions}
+                  placeholder="Select supplier"
+                  searchPlaceholder="Supplier name or phone..."
+                  emptyText="No supplier found"
+                />
               </div>
               <div className="space-y-2">
                 <Label>Frequency</Label>
@@ -1107,10 +1151,20 @@ export default function Suppliers() {
               <CardTitle>Payment Schedules</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2">
+            {supplierPaymentSchedules.length > 3 && (
+              <SearchInput
+                value={scheduleSearch}
+                onChange={setScheduleSearch}
+                placeholder="Search schedules (supplier, note, date, amount)..."
+                resultCount={{ shown: shownSchedules.length, total: supplierPaymentSchedules.length }}
+              />
+            )}
             {supplierPaymentSchedules.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No schedules yet.</p>
+              ) : shownSchedules.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No schedule matches this search.</p>
               ) : (
-                supplierPaymentSchedules.map((schedule) => (
+                shownSchedules.map((schedule) => (
                   <div key={schedule.id} className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 p-3 border border-border/40 bg-muted/20 rounded-md">
                     <div>
                       <p className="font-medium text-foreground">

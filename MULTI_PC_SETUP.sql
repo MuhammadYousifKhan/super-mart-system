@@ -8,7 +8,8 @@
 --
 -- Updating the app later: when it says the database needs an update, run this whole file again.
 -- It only adds what is missing. (Version 3 adds returns/exchanges and bill history, section 5;
--- PCs still on the previous app version keep working with it.)
+-- version 4 adds loose goods sold by weight, items not in the system, khata adjustments, expenses
+-- and staff salaries, section 6. PCs still on the previous app version keep working with it.)
 
 -- ---------------------------------------------------------------------------
 -- 1. Stock movements
@@ -226,13 +227,182 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
--- 6. Tells the app which features this database is ready for
+-- 6. Loose goods, items not in the system, khata adjustments, expenses and staff
+--    (database version 4)
 -- ---------------------------------------------------------------------------
--- 2 = several PCs (sections 1-4), 3 = returns/exchanges and bill history (section 5).
+
+-- 6a. Loose goods (sugar, rice, daal ...) are sold by weight: half a kilo, 250 g, or "Rs 100 worth".
+--     Stock and sale quantities therefore need decimals. Whole numbers stay exactly as they are.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'products' and column_name = 'stock_quantity'
+      and data_type in ('integer', 'bigint', 'smallint')
+  ) then
+    alter table public.products alter column stock_quantity type numeric using stock_quantity::numeric;
+  end if;
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'products' and column_name = 'low_stock_threshold'
+      and data_type in ('integer', 'bigint', 'smallint')
+  ) then
+    alter table public.products alter column low_stock_threshold type numeric using low_stock_threshold::numeric;
+  end if;
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'order_items' and column_name = 'quantity'
+      and data_type in ('integer', 'bigint', 'smallint')
+  ) then
+    alter table public.order_items alter column quantity type numeric using quantity::numeric;
+  end if;
+end;
+$$;
+
+-- A product the customer can buy in any amount (by weight or by rupees) instead of whole units.
+alter table public.products add column if not exists sold_loose boolean not null default false;
+-- The unit a loose line was sold in (e.g. Kilograms), so the bill still reads "500 g" later.
+alter table public.order_items add column if not exists unit_name text;
+-- A line for something not in the product list, typed in at the till (no stock is touched).
+alter table public.order_items add column if not exists is_custom boolean not null default false;
+
+-- 6b. Khata adjustments: a credit (customer owes more) or debit (owes less) typed in by hand,
+--     e.g. an old balance or a discount. They count like a credit sale / payment (section 2).
+alter table public.customer_transactions add column if not exists is_adjustment boolean not null default false;
+
+-- 6c. Expenses, their categories, staff, and staff salaries / daily wages (saved as expenses).
+create table if not exists public.expense_categories (
+  id text primary key,
+  name text not null,
+  description text,
+  -- Kept by the app (Salaries & Wages, Other): can be renamed but not deleted.
+  is_system boolean not null default false,
+  created_at timestamp with time zone not null default now()
+);
+
+create table if not exists public.staff (
+  id text primary key,
+  name text not null,
+  phone text,
+  cnic text,
+  designation text,
+  pay_type text not null default 'monthly' check (pay_type in ('monthly', 'daily')),
+  -- Monthly salary, or the wage for one day.
+  pay_rate numeric not null default 0 check (pay_rate >= 0),
+  joining_date date,
+  is_active boolean not null default true,
+  notes text,
+  created_at timestamp with time zone not null default now()
+);
+
+create table if not exists public.expenses (
+  id text primary key,
+  category_id text not null references public.expense_categories(id) on delete restrict,
+  amount numeric not null check (amount > 0),
+  expense_date date not null,
+  description text,
+  payment_method text,
+  -- Staff payments only: who was paid, what for, and for which month (YYYY-MM).
+  staff_id text references public.staff(id) on delete set null,
+  staff_name text,
+  pay_kind text check (pay_kind in ('salary', 'advance', 'bonus', 'wage')),
+  salary_month text,
+  days_worked numeric,
+  created_by_id text,
+  created_by_name text,
+  created_at timestamp with time zone not null default now()
+);
+create index if not exists idx_expenses_expense_date on public.expenses(expense_date);
+create index if not exists idx_expenses_category_id on public.expenses(category_id);
+create index if not exists idx_expenses_staff_id on public.expenses(staff_id);
+
+-- Categories every shop starts with. "Salaries & Wages" and "Other" are always there; the rest are
+-- only added to an empty list, so categories the owner deleted don't come back on a re-run.
+insert into public.expense_categories (id, name, description, is_system)
+select v.id, v.name, v.description, false
+from (values
+  ('exp-cat-rent', 'Rent', 'Shop rent'),
+  ('exp-cat-electricity', 'Electricity', 'Electricity bill'),
+  ('exp-cat-gas', 'Gas', 'Gas bill'),
+  ('exp-cat-water', 'Water', 'Water bill'),
+  ('exp-cat-internet', 'Internet & Phone', 'Internet and phone bills'),
+  ('exp-cat-tea', 'Tea & Refreshments', 'Tea, water and snacks for the shop'),
+  ('exp-cat-transport', 'Transport', 'Delivery, fuel and fares'),
+  ('exp-cat-repairs', 'Repairs & Maintenance', 'Repairs, cleaning and upkeep')
+) as v(id, name, description)
+where not exists (select 1 from public.expense_categories)
+on conflict (id) do nothing;
+
+insert into public.expense_categories (id, name, description, is_system) values
+  ('exp-cat-salaries', 'Salaries & Wages', 'Staff salaries, daily wages, advances and bonuses', true),
+  ('exp-cat-other', 'Other', 'Anything else', true)
+on conflict (id) do update set is_system = true;
+
+-- Who can do what: every signed-in user reads the categories and adds day-to-day expenses, and
+-- sees the ones they added. Only admins manage categories and staff, see every expense (salaries
+-- included), and change or delete expenses.
+alter table public.expense_categories enable row level security;
+alter table public.staff enable row level security;
+alter table public.expenses enable row level security;
+
+drop policy if exists "Authenticated can read expense_categories" on public.expense_categories;
+drop policy if exists "Admins manage expense_categories" on public.expense_categories;
+create policy "Authenticated can read expense_categories" on public.expense_categories
+  for select to authenticated
+  using ((select auth.uid()) is not null);
+create policy "Admins manage expense_categories" on public.expense_categories
+  for all to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+
+drop policy if exists "Admins manage staff" on public.staff;
+create policy "Admins manage staff" on public.staff
+  for all to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+
+drop policy if exists "Read own or all expenses" on public.expenses;
+drop policy if exists "Add own expenses" on public.expenses;
+drop policy if exists "Admins update expenses" on public.expenses;
+drop policy if exists "Admins delete expenses" on public.expenses;
+create policy "Read own or all expenses" on public.expenses
+  for select to authenticated
+  using ((select private.is_admin()) or created_by_id = (select auth.uid())::text);
+create policy "Add own expenses" on public.expenses
+  for insert to authenticated
+  with check ((select private.is_admin()) or (created_by_id = (select auth.uid())::text and staff_id is null));
+create policy "Admins update expenses" on public.expenses
+  for update to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+create policy "Admins delete expenses" on public.expenses
+  for delete to authenticated
+  using ((select private.is_admin()));
+
+-- Live updates for the new tables.
+do $$
+declare
+  t text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach t in array array['expense_categories', 'staff', 'expenses'] loop
+      if to_regclass('public.' || t) is not null and not exists (
+        select 1 from pg_publication_tables
+        where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', t);
+      end if;
+    end loop;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 7. Tells the app which features this database is ready for
+-- ---------------------------------------------------------------------------
+-- 2 = several PCs (sections 1-4), 3 = returns/exchanges and bill history (section 5),
+-- 4 = loose goods, items not in the system, khata adjustments, expenses and staff (section 6).
 create or replace function public.pos_schema_version()
 returns integer
 language sql
 stable
-as $$ select 3 $$;
+as $$ select 4 $$;
 
 notify pgrst, 'reload schema';

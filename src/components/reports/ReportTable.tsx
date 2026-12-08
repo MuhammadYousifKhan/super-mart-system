@@ -1,10 +1,12 @@
-import type { ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Download, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useStore } from '@/contexts/useStore';
 import { cn } from '@/lib/utils';
+import { SearchInput } from '@/components/common/SearchInput';
+import { matchesSearch } from '@/lib/search';
 import {
   downloadCsv,
   formatCell,
@@ -46,6 +48,27 @@ export function ReportTable<T>({
 }: ReportTableProps<T>) {
   const { settings } = useStore();
   const numeric = (c: ReportColumn<T>) => isNumericFormat(c.format);
+  const [search, setSearch] = useState('');
+  const searching = search.trim().length > 0;
+  // Matches the raw value and the value as shown ("PKR 1,500", "12 Dec 2026") of every column.
+  const shownRows = useMemo(
+    () =>
+      searching
+        ? rows.filter((row) =>
+            matchesSearch(
+              search,
+              ...columns.map((c) => {
+                const v = c.value(row);
+                return v === null || v === undefined || v === '' ? '' : `${v} ${formatCell(c.format, v)}`;
+              })
+            )
+          )
+        : rows,
+    [rows, columns, search, searching]
+  );
+  // Totals are for the whole report, so they are left off while only some rows are shown.
+  const shownFooter = searching ? undefined : footer;
+  const shownSubtitle = searching ? [subtitle, `Search: "${search.trim()}"`].filter(Boolean).join(' - ') : subtitle;
 
   return (
     <Card>
@@ -55,12 +78,21 @@ export function ReportTable<T>({
           {description && <CardDescription>{description}</CardDescription>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {rows.length > 0 && (
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search this report..."
+              className="w-56"
+              resultCount={{ shown: shownRows.length, total: rows.length }}
+            />
+          )}
           {toolbar}
           <Button
             variant="outline"
             size="sm"
-            disabled={rows.length === 0}
-            onClick={() => downloadCsv(fileName, columns, rows, footer)}
+            disabled={shownRows.length === 0}
+            onClick={() => downloadCsv(fileName, columns, shownRows, shownFooter)}
           >
             <Download className="w-4 h-4 mr-1.5" />
             Excel (CSV)
@@ -68,9 +100,17 @@ export function ReportTable<T>({
           <Button
             variant="outline"
             size="sm"
-            disabled={rows.length === 0}
+            disabled={shownRows.length === 0}
             onClick={() =>
-              printReport({ title, storeName: settings.storeName, subtitle, summary, columns, rows, footer })
+              printReport({
+                title,
+                storeName: settings.storeName,
+                subtitle: shownSubtitle,
+                summary,
+                columns,
+                rows: shownRows,
+                footer: shownFooter,
+              })
             }
           >
             <Printer className="w-4 h-4 mr-1.5" />
@@ -91,14 +131,14 @@ export function ReportTable<T>({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.length === 0 ? (
+              {shownRows.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={columns.length} className="py-10 text-center text-muted-foreground">
-                    {emptyText}
+                    {rows.length === 0 ? emptyText : `Nothing in this report matches "${search.trim()}"`}
                   </TableCell>
                 </TableRow>
               ) : (
-                rows.map((row) => (
+                shownRows.map((row) => (
                   <TableRow key={rowKey(row)}>
                     {columns.map((c) => (
                       <TableCell key={c.header} className={cn(numeric(c) && 'text-right whitespace-nowrap')}>
@@ -109,12 +149,12 @@ export function ReportTable<T>({
                 ))
               )}
             </TableBody>
-            {footer && rows.length > 0 && (
+            {shownFooter && shownRows.length > 0 && (
               <TableFooter className="sticky bottom-0 bg-muted">
                 <TableRow>
                   {columns.map((c, i) => (
                     <TableCell key={c.header} className={cn('font-bold', numeric(c) && 'text-right whitespace-nowrap')}>
-                      {typeof footer[i] === 'number' ? formatCell(c.format, footer[i]) : footer[i]}
+                      {typeof shownFooter[i] === 'number' ? formatCell(c.format, shownFooter[i]) : shownFooter[i]}
                     </TableCell>
                   ))}
                 </TableRow>
@@ -122,6 +162,9 @@ export function ReportTable<T>({
             )}
           </Table>
         </div>
+        {searching && footer && (
+          <p className="mt-2 text-xs text-muted-foreground">Totals are hidden while searching; clear the search to see them.</p>
+        )}
       </CardContent>
     </Card>
   );

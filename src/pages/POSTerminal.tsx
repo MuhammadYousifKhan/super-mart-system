@@ -12,19 +12,26 @@ import { HeldCartsPanel } from '@/components/pos/HeldCartsPanel';
 import { printOrderReceipt } from '@/components/pos/Receipt';
 import { CancelBillDialog } from '@/components/pos/CancelBillDialog';
 import { ExchangeDialog } from '@/components/pos/ExchangeDialog';
+import { LooseQtyDialog } from '@/components/pos/LooseQtyDialog';
+import { CustomItemDialog, type CustomItemValues } from '@/components/pos/CustomItemDialog';
+import { SearchableSelect } from '@/components/common/SearchableSelect';
+import {
+  cartPieceCount,
+  formatQty,
+  isValidQty,
+  lineGross,
+  parseQty,
+  roundQty,
+  trimNumber,
+  unitKind,
+  unitShort,
+} from '@/lib/quantity';
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { formatPKR } from '@/pages/Analytics';
 import {
   Search,
@@ -41,9 +48,11 @@ import {
   Eye,
   Printer,
   ArrowLeftRight,
+  PackagePlus,
+  Scale,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { Order, PaymentMethod } from '@/types/pos';
+import { Order, PaymentMethod, Product } from '@/types/pos';
 import { format } from 'date-fns';
 import { POSNumpad } from '@/components/pos/POSNumpad';
 import { computeEditedOrderTotals, exchangeShareLines } from '@/lib/orderMath';
@@ -90,6 +99,8 @@ export default function POSTerminal() {
     getOrderEditLogs,
     customers,
     getCustomerById,
+    units,
+    addCustomItemToCart,
   } = useStore();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -106,6 +117,11 @@ export default function POSTerminal() {
   const [isNumpadVisible, setIsNumpadVisible] = useState(true);
   const [showEditHistory, setShowEditHistory] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // A loose product (sold by weight or by amount) waiting for the customer's amount.
+  const [looseTarget, setLooseTarget] = useState<Product | null>(null);
+  // Item not in the system: added to the sale ('cart') or to the bill being edited ('edit').
+  const [customDialog, setCustomDialog] = useState<null | { target: 'cart' | 'edit'; editKey?: string }>(null);
+  const unitOf = useCallback((unitId: string) => units.find((u) => u.id === unitId), [units]);
 
   // Full bill editor state
   interface EditItem {
@@ -118,6 +134,14 @@ export default function POSTerminal() {
     quantity: number;
     unitPrice: number;
     discountAmount: number;
+    /** An item not in the product list. */
+    isCustom?: boolean;
+    /** Cost of one unit of an item not in the product list (blank = its price). */
+    unitCost?: number;
+    /** Unit of a loose line, e.g. "Kilograms" (quantity can have decimals). */
+    unitName?: string;
+    /** The quantity as typed, while it is being typed ("0." on the way to 0.5). */
+    qtyText?: string;
   }
   const [editItems, setEditItems] = useState<EditItem[]>([]);
   const [editProductSearch, setEditProductSearch] = useState('');
@@ -197,7 +221,55 @@ export default function POSTerminal() {
       p.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const cartItemsCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const cartItemsCount = cartPieceCount(cart);
+
+  // A loose product asks how much (weight or rupees); everything else goes straight on the sale.
+  const sellProduct = (product: Product) => {
+    if (product.stockQuantity <= 0 && !settings.allowNegativeStock) {
+      toast.error('Out of stock');
+      return;
+    }
+    if (product.soldLoose) {
+      setLooseTarget(product);
+      return;
+    }
+    addToCart(product);
+    toast.success(`Added ${product.name}`);
+  };
+
+  const handleCustomItemConfirm = (values: CustomItemValues) => {
+    if (customDialog?.target === 'edit') {
+      if (customDialog.editKey) {
+        setEditItems((prev) =>
+          prev.map((i) =>
+            i.key === customDialog.editKey
+              ? { ...i, productName: values.description, unitPrice: values.price, quantity: roundQty(values.quantity), unitCost: values.cost, qtyText: undefined }
+              : i
+          )
+        );
+      } else {
+        setEditItems((prev) => [
+          ...prev,
+          {
+            key: `custom-${Date.now()}`,
+            productId: '',
+            productName: values.description,
+            productSku: '',
+            quantity: roundQty(values.quantity),
+            unitPrice: values.price,
+            discountAmount: 0,
+            isCustom: true,
+            unitCost: values.cost,
+          },
+        ]);
+      }
+    } else {
+      addCustomItemToCart(values);
+      toast.success(`Added ${values.description}`);
+    }
+    setCustomDialog(null);
+    if (customDialog?.target === 'cart') setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && searchQuery) {
@@ -217,34 +289,18 @@ export default function POSTerminal() {
         products.find((p) => p.sku.toLowerCase() === query);
 
       if (product) {
-        if (product.stockQuantity <= 0 && !settings.allowNegativeStock) {
-          toast.error('Out of stock');
-        } else {
-          addToCart(product);
-          toast.success(`Added ${product.name}`);
-        }
+        sellProduct(product);
         setSearchQuery('');
       } else if (filteredProducts.length === 1) {
-        const singleProduct = filteredProducts[0];
-        if (singleProduct.stockQuantity <= 0 && !settings.allowNegativeStock) {
-          toast.error('Out of stock');
-        } else {
-          addToCart(singleProduct);
-          toast.success(`Added ${singleProduct.name}`);
-        }
+        sellProduct(filteredProducts[0]);
         setSearchQuery('');
       }
     }
   };
 
   const handleProductClick = (product: typeof products[0]) => {
-    if (product.stockQuantity <= 0 && !settings.allowNegativeStock) {
-      toast.error('Out of stock');
-      return;
-    }
-    addToCart(product);
-    toast.success(`Added ${product.name}`);
-    searchInputRef.current?.focus();
+    sellProduct(product);
+    if (!product.soldLoose) searchInputRef.current?.focus();
   };
 
   const handleCheckoutComplete = (order: Order) => {
@@ -283,6 +339,9 @@ export default function POSTerminal() {
         quantity: item.quantity,
         unitPrice: item.unitPriceAtSale,
         discountAmount: item.discountAmount,
+        isCustom: item.isCustom,
+        unitCost: item.isCustom ? item.unitCostAtSale : undefined,
+        unitName: item.unitName,
       }))
     );
     setEditProductSearch('');
@@ -295,7 +354,7 @@ export default function POSTerminal() {
       setEditItems((prev) =>
         prev.map((item) =>
           item.key === existing.key
-            ? { ...item, quantity: item.quantity + 1 }
+            ? { ...item, quantity: roundQty(item.quantity + 1), qtyText: undefined }
             : item
         )
       );
@@ -310,6 +369,7 @@ export default function POSTerminal() {
           quantity: 1,
           unitPrice: product.sellingPrice,
           discountAmount: 0,
+          unitName: product.soldLoose ? unitOf(product.unitId)?.name : undefined,
         },
       ]);
     }
@@ -334,7 +394,7 @@ export default function POSTerminal() {
     try {
       const saved = await updateOrderFull(
         selectedOrder.id,
-        editItems.map(({ key: _key, ...line }) => line),
+        editItems.map(({ key: _key, qtyText: _qtyText, ...line }) => line),
         {
           clientName: editClientName.trim() || undefined,
           clientPhone: editClientPhone.trim() || undefined,
@@ -379,7 +439,8 @@ export default function POSTerminal() {
   // Hotkeys
   useEffect(() => {
     // Bill dialogs (manage, edit, exchange, cancel) handle their own keys.
-    const billDialogOpen = isManageBillsDialogOpen || isEditBillDialogOpen || !!exchangeTarget || !!cancelTarget;
+    const billDialogOpen =
+      isManageBillsDialogOpen || isEditBillDialogOpen || !!exchangeTarget || !!cancelTarget || !!looseTarget || !!customDialog;
     const anyDialogOpen = isCheckoutOpen || isCartOpen || billDialogOpen;
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -424,6 +485,9 @@ export default function POSTerminal() {
       if (e.key === 'F2') {
         e.preventDefault();
         searchInputRef.current?.focus();
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        if (!anyDialogOpen && !showReceipt) setCustomDialog({ target: 'cart' });
       } else if (e.key === 'F12') {
         e.preventDefault();
         if (cart.length > 0 && !billDialogOpen) setIsCheckoutOpen(true);
@@ -454,17 +518,20 @@ export default function POSTerminal() {
 
         e.preventDefault();
         const lastItem = cart[cart.length - 1];
+        // Loose goods by the kilo/litre step by a quarter.
+        const step =
+          lastItem.product.soldLoose && ['kg', 'litre'].includes(unitKind(unitOf(lastItem.product.unitId))) ? 0.25 : 1;
         if (e.key === '+' || e.key === 'Add') {
-          const newQty = lastItem.quantity + 1;
+          const newQty = roundQty(lastItem.quantity + step);
           const liveStock =
             products.find((p) => p.id === lastItem.product.id)?.stockQuantity ?? lastItem.product.stockQuantity;
-          if (liveStock < newQty && !settings.allowNegativeStock) {
+          if (!lastItem.isCustom && liveStock < newQty && !settings.allowNegativeStock) {
             toast.error('Cannot add more: Out of stock');
           } else {
             updateCartItem(lastItem.product.id, { quantity: newQty });
           }
-        } else if (lastItem.quantity > 1) {
-          updateCartItem(lastItem.product.id, { quantity: lastItem.quantity - 1 });
+        } else if (roundQty(lastItem.quantity - step) > 0) {
+          updateCartItem(lastItem.product.id, { quantity: roundQty(lastItem.quantity - step) });
         } else {
           removeFromCart(lastItem.product.id);
           toast.info('Item removed from cart');
@@ -484,6 +551,9 @@ export default function POSTerminal() {
     isEditBillDialogOpen,
     exchangeTarget,
     cancelTarget,
+    looseTarget,
+    customDialog,
+    unitOf,
     showReceipt,
     handlePrintReceipt,
     clearCart,
@@ -515,6 +585,7 @@ export default function POSTerminal() {
         </div>
         <div className="flex justify-center flex-wrap gap-4 sm:gap-6 mt-3 text-xs font-medium text-muted-foreground/80">
           <span className="flex items-center gap-1.5"><span className="hotkey bg-primary/10 text-primary border-primary/20">F2</span> Search</span>
+          <span className="flex items-center gap-1.5"><span className="hotkey bg-primary/10 text-primary border-primary/20">F4</span> Item not in system</span>
           <span className="flex items-center gap-1.5"><span className="hotkey bg-primary/10 text-primary border-primary/20">F12</span> Pay</span>
           <span className="flex items-center gap-1.5"><span className="hotkey bg-primary/10 text-primary border-primary/20">F9</span> Hold</span>
           <span className="flex items-center gap-1.5"><span className="hotkey bg-primary/10 text-primary border-primary/20">Esc</span> Exit</span>
@@ -535,19 +606,31 @@ export default function POSTerminal() {
             <Calculator className="w-4 h-4" />
             {isNumpadVisible ? "Hide Numpad" : "Show Numpad"}
           </Button>
-          <Button 
-            variant="outline" 
-            size="sm" 
-            className="border-primary/20 text-primary hover:bg-primary/10"
-            onClick={() => {
-              setBillSearch('');
-              setHistoryOrderId(null);
-              setIsManageBillsDialogOpen(true);
-            }}
-          >
-            <ReceiptIcon className="w-4 h-4 mr-2" />
-            Manage Bills
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-warning/30 text-warning hover:bg-warning/10"
+              onClick={() => setCustomDialog({ target: 'cart' })}
+              title="Add something that is not in the product list (F4)"
+            >
+              <PackagePlus className="w-4 h-4 mr-2" />
+              Item not in system
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-primary/20 text-primary hover:bg-primary/10"
+              onClick={() => {
+                setBillSearch('');
+                setHistoryOrderId(null);
+                setIsManageBillsDialogOpen(true);
+              }}
+            >
+              <ReceiptIcon className="w-4 h-4 mr-2" />
+              Manage Bills
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -580,6 +663,11 @@ export default function POSTerminal() {
                   <span className="font-mono text-[10px] text-muted-foreground/70 bg-muted/50 px-1.5 py-0.5 rounded border border-border/50 truncate max-w-[70%]">
                     {product.sku}
                   </span>
+                  {product.soldLoose && (
+                    <Badge variant="outline" className="text-primary border-primary/40 bg-primary/10 text-[10px] px-1.5 h-5 gap-1">
+                      <Scale className="w-3 h-3" /> Loose
+                    </Badge>
+                  )}
                   {isLowStock && (
                     <Badge variant="outline" className="text-warning border-warning/50 bg-warning/10 text-[10px] px-1.5 h-5">
                       Low
@@ -602,13 +690,16 @@ export default function POSTerminal() {
                     isLowStock ? "bg-amber-500/20 text-amber-500 border border-amber-500/30" :
                     "bg-success/20 text-success border border-success/30"
                   )}>
-                    Qty: {product.stockQuantity}
+                    Qty: {product.soldLoose ? formatQty(product.stockQuantity, unitOf(product.unitId)) : trimNumber(product.stockQuantity, 3)}
                   </span>
                 </div>
                 
                 <div className="relative z-10 mt-3 flex items-end justify-between">
                   <p className="text-lg font-bold text-foreground tracking-tight">
                     {formatPKR(product.sellingPrice)}
+                    {product.soldLoose && (
+                      <span className="text-xs font-medium text-muted-foreground">/{unitShort(unitOf(product.unitId)) || 'unit'}</span>
+                    )}
                   </p>
                   <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary opacity-0 group-hover:opacity-100 transform translate-y-2 group-hover:translate-y-0 transition-all duration-300">
                     <ShoppingCart className="w-4 h-4" />
@@ -868,7 +959,7 @@ export default function POSTerminal() {
             <div>
               <Label className="text-sm font-semibold mb-2 block">Items</Label>
               <div className="border rounded-lg overflow-hidden">
-                <div className="grid grid-cols-[1fr_80px_100px_90px_80px_40px] gap-2 px-3 py-2 bg-muted/50 text-xs font-medium text-muted-foreground">
+                <div className="grid grid-cols-[1fr_120px_100px_90px_90px_40px] gap-2 px-3 py-2 bg-muted/50 text-xs font-medium text-muted-foreground">
                   <span>Product</span>
                   <span className="text-center">Qty</span>
                   <span className="text-right">Price</span>
@@ -884,60 +975,86 @@ export default function POSTerminal() {
                   editItems.map((item, idx) => (
                     <div
                       key={item.key}
-                      className="grid grid-cols-[1fr_80px_100px_90px_80px_40px] gap-2 px-3 py-2 items-center border-t border-border/30 hover:bg-muted/20 transition-colors"
+                      className="grid grid-cols-[1fr_120px_100px_90px_90px_40px] gap-2 px-3 py-2 items-center border-t border-border/30 hover:bg-muted/20 transition-colors"
                     >
-                      <div>
-                        <p className="text-sm font-medium truncate">{item.productName}</p>
-                        <p className="text-[10px] text-muted-foreground font-mono">{item.productSku}</p>
+                      <div className="min-w-0">
+                        {item.isCustom ? (
+                          <button
+                            type="button"
+                            className="flex max-w-full items-center gap-1 text-left"
+                            title="Change this item"
+                            onClick={() => setCustomDialog({ target: 'edit', editKey: item.key })}
+                          >
+                            <span className="text-sm font-medium truncate">{item.productName}</span>
+                            <Pencil className="w-3 h-3 shrink-0 text-muted-foreground" />
+                          </button>
+                        ) : (
+                          <p className="text-sm font-medium truncate">{item.productName}</p>
+                        )}
+                        {item.isCustom ? (
+                          <span className="text-[10px] text-warning">Not in system</span>
+                        ) : (
+                          <p className="text-[10px] text-muted-foreground font-mono">
+                            {item.productSku}
+                            {item.unitName && ` · ${formatQty(item.quantity, item.unitName)}`}
+                          </p>
+                        )}
                       </div>
-                      <div className="flex items-center justify-center gap-1">
-                        <button
-                          title="Decrease Quantity"
-                          className="w-6 h-6 rounded bg-muted hover:bg-muted/80 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
-                          onClick={() =>
-                            setEditItems((prev) =>
-                              prev.map((i) =>
-                                i.key === item.key && i.quantity > 1
-                                  ? { ...i, quantity: i.quantity - 1 }
-                                  : i
-                              )
-                            )
-                          }
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <Input
-                          type="number"
-                          min={1}
-                          value={item.quantity}
-                          onChange={(e) => {
-                            const val = parseInt(e.target.value) || 1;
-                            setEditItems((prev) =>
-                              prev.map((i) =>
-                                i.key === item.key ? { ...i, quantity: Math.max(1, val) } : i
-                              )
-                            );
-                          }}
-                          className="w-12 h-7 text-center text-xs p-0 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                        <button
-                          title="Increase Quantity"
-                          className="w-6 h-6 rounded bg-muted hover:bg-muted/80 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
-                          onClick={() =>
-                            setEditItems((prev) =>
-                              prev.map((i) =>
-                                i.key === item.key ? { ...i, quantity: i.quantity + 1 } : i
-                              )
-                            )
-                          }
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
+                      {(() => {
+                        // Loose goods and items not in the system take decimals; kilos step by a quarter.
+                        const loose = !!(item.isCustom || item.unitName);
+                        const step = item.unitName && ['kg', 'litre'].includes(unitKind(item.unitName)) ? 0.25 : 1;
+                        const setQty = (quantity: number) =>
+                          setEditItems((prev) => prev.map((i) => (i.key === item.key ? { ...i, quantity, qtyText: undefined } : i)));
+                        return (
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              title="Decrease Quantity"
+                              className="w-6 h-6 rounded bg-muted hover:bg-muted/80 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                              onClick={() => {
+                                const next = roundQty(item.quantity - step);
+                                if (next > 0) setQty(next);
+                              }}
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <Input
+                              inputMode={loose ? 'decimal' : 'numeric'}
+                              value={item.qtyText ?? trimNumber(item.quantity, 3)}
+                              onChange={(e) => {
+                                const text = e.target.value;
+                                const val = parseQty(text);
+                                setEditItems((prev) =>
+                                  prev.map((i) =>
+                                    i.key === item.key
+                                      ? {
+                                          ...i,
+                                          qtyText: text,
+                                          quantity: val !== null && isValidQty(roundQty(val), loose) ? roundQty(val) : i.quantity,
+                                        }
+                                      : i
+                                  )
+                                );
+                              }}
+                              onBlur={() =>
+                                setEditItems((prev) => prev.map((i) => (i.key === item.key ? { ...i, qtyText: undefined } : i)))
+                              }
+                              className="w-14 h-7 text-center text-xs p-0"
+                            />
+                            <button
+                              title="Increase Quantity"
+                              className="w-6 h-6 rounded bg-muted hover:bg-muted/80 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                              onClick={() => setQty(roundQty(item.quantity + step))}
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })()}
                       <Input
                         type="number"
                         min={0}
-                        step={1}
+                        step="0.01"
                         value={item.unitPrice}
                         onChange={(e) => {
                           const val = parseFloat(e.target.value) || 0;
@@ -952,7 +1069,7 @@ export default function POSTerminal() {
                       <Input
                         type="number"
                         min={0}
-                        step={1}
+                        step="0.01"
                         value={item.discountAmount}
                         onChange={(e) => {
                           const val = parseFloat(e.target.value) || 0;
@@ -965,7 +1082,7 @@ export default function POSTerminal() {
                         className="h-7 text-xs text-right [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
                       <span className="text-xs font-medium text-right">
-                        {formatPKR(item.unitPrice * item.quantity - item.discountAmount)}
+                        {formatPKR(lineGross(item.unitPrice, item.quantity) - item.discountAmount)}
                       </span>
                       <button
                         title="Remove Item"
@@ -986,7 +1103,19 @@ export default function POSTerminal() {
 
             {/* Add Product */}
             <div className="relative">
-              <Label className="text-sm font-semibold mb-1 block">Add Product</Label>
+              <div className="flex items-center justify-between mb-1">
+                <Label className="text-sm font-semibold block">Add Product</Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs text-warning hover:bg-warning/10"
+                  onClick={() => setCustomDialog({ target: 'edit' })}
+                >
+                  <PackagePlus className="w-3.5 h-3.5 mr-1" />
+                  Add item not in system
+                </Button>
+              </div>
               <Input
                 value={editProductSearch}
                 onChange={(e) => setEditProductSearch(e.target.value)}
@@ -1022,37 +1151,23 @@ export default function POSTerminal() {
                     'Select Customer (Optional)'
                   )}
                 </Label>
-                <Select
+                <SearchableSelect
                   value={editCustomerId}
-                  onValueChange={(val) => {
-                    if (val === 'none') {
-                      setEditCustomerId('');
-                      return;
-                    }
+                  onChange={(val) => {
                     setEditCustomerId(val);
-                    const customer = getCustomerById(val);
+                    const customer = val ? getCustomerById(val) : undefined;
                     if (customer) {
                       setEditClientName(customer.name);
                       setEditClientPhone(customer.phone);
                     }
                   }}
-                >
-                  <SelectTrigger className="h-9 text-sm">
-                    <SelectValue placeholder="Search or select a customer" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">--- Clear Selection ---</SelectItem>
-                    {customers.map((c) => (
-                      <SelectItem key={c.id} value={c.id}>
-                        <div className="flex items-center gap-2">
-                          <User className="w-3.5 h-3.5 text-muted-foreground" />
-                          <span>{c.name}</span>
-                          <span className="text-[10px] text-muted-foreground">({c.phone})</span>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  noneLabel="No customer"
+                  placeholder="Search or select a customer"
+                  searchPlaceholder="Name, phone or NIC..."
+                  emptyText="No customer found"
+                  className="h-9 text-sm"
+                  options={customers.map((c) => ({ value: c.id, label: c.name, hint: c.phone, keywords: c.nic }))}
+                />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Payment Method</Label>
@@ -1177,6 +1292,45 @@ export default function POSTerminal() {
         </DialogContent>
       </Dialog>
 
+
+      {/* How much of a loose product (by weight or by rupees) */}
+      <LooseQtyDialog
+        product={looseTarget}
+        unit={looseTarget ? unitOf(looseTarget.unitId) : undefined}
+        mode="add"
+        currentQuantity={looseTarget ? cart.find((i) => i.product.id === looseTarget.id)?.quantity ?? 0 : 0}
+        availableStock={
+          looseTarget && !settings.allowNegativeStock
+            ? products.find((p) => p.id === looseTarget.id)?.stockQuantity ?? looseTarget.stockQuantity
+            : null
+        }
+        onOpenChange={(open) => {
+          if (!open) {
+            setLooseTarget(null);
+            setTimeout(() => searchInputRef.current?.focus(), 0);
+          }
+        }}
+        onConfirm={(quantity) => {
+          if (!looseTarget) return;
+          addToCart(looseTarget, quantity);
+          toast.success(`Added ${formatQty(quantity, unitOf(looseTarget.unitId))} ${looseTarget.name}`);
+          setLooseTarget(null);
+          setTimeout(() => searchInputRef.current?.focus(), 0);
+        }}
+      />
+
+      {/* Item not in the system, for the sale or for the bill being edited */}
+      <CustomItemDialog
+        open={!!customDialog}
+        onOpenChange={(open) => !open && setCustomDialog(null)}
+        initial={(() => {
+          const line = customDialog?.editKey ? editItems.find((i) => i.key === customDialog.editKey) : undefined;
+          return line
+            ? { description: line.productName, price: line.unitPrice, quantity: line.quantity, cost: line.unitCost }
+            : null;
+        })()}
+        onConfirm={handleCustomItemConfirm}
+      />
 
       {/* Checkout Modal */}
       <CheckoutModal
