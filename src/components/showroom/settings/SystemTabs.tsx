@@ -13,7 +13,7 @@ import { useAuth } from '@/contexts/useAuth';
 import { useShowroom, useShowroomSync } from '@/contexts/useShowroom';
 import { Field, NumberInput } from '@/components/showroom/common';
 import { ROLE_LABEL } from '@/lib/showroom/permissions';
-import { fmtDateTime, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDateTime, todayStr } from '@/lib/showroom/format';
 import type { OutboxItem } from '@/data/localDb';
 import type { MessagingSettings } from '@/types/showroom';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -37,7 +37,7 @@ export function MessagingTab() {
       setBusy(false);
     }
   };
-  const log = [...data.messages].filter((x) => !x.isDeleted).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200);
+  const log = [...data.messages].filter((x) => !x.isDeleted).sort((a, b) => cmpText(b.createdAt, a.createdAt)).slice(0, 200);
 
   return (
     <div className="space-y-4">

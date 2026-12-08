@@ -112,7 +112,6 @@ export function emptyData(): ShowroomData {
     payments: [],
     expenses: [],
     recurring_expenses: [],
-    audit_log: [],
     messages: [],
     settings: [],
   };

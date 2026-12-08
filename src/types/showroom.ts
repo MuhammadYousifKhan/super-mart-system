@@ -636,7 +636,11 @@ export interface StaffUser {
   branchId?: string;
 }
 
-/** Every table the app keeps, by name. Same names as the Supabase tables. */
+/**
+ * Every table the app keeps in memory, by name. Same names as the Supabase tables.
+ * The activity log is not here: it only grows, so it stays on disk and is read when a screen
+ * shows it (see src/data/auditLog.ts).
+ */
 export interface ShowroomData {
   branches: Branch[];
   accounts: Account[];
@@ -656,10 +660,9 @@ export interface ShowroomData {
   payments: Payment[];
   expenses: Expense[];
   recurring_expenses: RecurringExpense[];
-  audit_log: AuditEntry[];
   messages: MessageLog[];
   settings: ShowroomSettings[];
 }
 
-export type TableName = keyof ShowroomData;
-export type RowOf<T extends TableName> = ShowroomData[T][number];
+export type TableName = keyof ShowroomData | 'audit_log';
+export type RowOf<T extends TableName> = T extends keyof ShowroomData ? ShowroomData[T][number] : AuditEntry;

@@ -35,6 +35,39 @@ export function newId(): string {
 
 export const nowIso = () => new Date().toISOString();
 
+/**
+ * Plain text order, for sorting. ISO dates, YYYY-MM-DD days and document numbers sort correctly
+ * this way, and it is many times quicker than localeCompare on a long list.
+ */
+export const cmpText = (a: string | undefined, b: string | undefined) => ((a || '') < (b || '') ? -1 : (a || '') > (b || '') ? 1 : 0);
+
+const NAMES = new Intl.Collator();
+/** Order for names and other text people read: the same order as localeCompare, but built once, so far quicker. */
+export const cmpName = (a: string | undefined, b: string | undefined) => NAMES.compare(a || '', b || '');
+
+/**
+ * A quick test for "is this ISO time on one of these local days?" (YYYY-MM-DD, inclusive; either
+ * end may be left out). For lists of many thousands of rows, where working out each row's day
+ * with a Date is the slow part.
+ */
+export function dayRangeTest(from?: string, to?: string): (iso: string | undefined) => boolean {
+  const start = (day: string, add: number) => {
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(y, m - 1, d + add).toISOString().slice(0, 19);
+  };
+  const lo = from ? start(from, 0) : '';
+  const hi = to ? start(to, 1) : '￿';
+  return (iso) => {
+    if (!iso) return false;
+    if (iso.length === 10) return (!from || iso >= from) && (!to || iso <= to);
+    const last = iso.charCodeAt(iso.length - 1);
+    // Times saved in UTC (ending in Z or +00:00) compare as text; anything else goes the slow, exact way.
+    if (last === 90 || iso.endsWith('+00:00')) return iso >= lo && iso < hi;
+    const day = dayOf(iso);
+    return !!day && (!from || day >= from) && (!to || day <= to);
+  };
+}
+
 const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -61,10 +94,55 @@ export function todayStr(d: Date = new Date()): string {
   return ymd(d);
 }
 
+/**
+ * For each UTC day: the local day at its start, the local day at its end, and (when they differ)
+ * the UTC time of day ("HH:mm:ss") at which the local day changes. One entry per day of history,
+ * so it never fills up the way a cache of every date-time would.
+ */
+const utcDays = new Map<string, { a: string; b: string; at: string } | null>();
+
+/** Local day of an ISO time written in UTC ("...Z" or "...+00:00"), or undefined when it cannot tell. */
+function localDayOfUtc(iso: string): string | undefined {
+  const key = iso.slice(0, 10);
+  let c = utcDays.get(key);
+  if (c === undefined) {
+    const start = new Date(`${key}T00:00:00.000Z`);
+    const end = new Date(start.getTime() + 86399999);
+    // A day on which the clocks change (summer time) is left to the exact, slower way.
+    if (!isValid(start) || !plainYear(start) || start.getTimezoneOffset() !== end.getTimezoneOffset()) c = null;
+    else {
+      const a = ymd(start);
+      const b = ymd(end);
+      c = { a, b, at: a === b ? '' : parseDay(b).toISOString().slice(11, 19) };
+    }
+    utcDays.set(key, c);
+  }
+  if (!c) return undefined;
+  if (!c.at) return c.a;
+  // Compare the time of day, HH:mm:ss, character by character (no new strings).
+  for (let i = 0; i < 8; i++) {
+    const x = iso.charCodeAt(11 + i);
+    const y = c.at.charCodeAt(i);
+    if (x !== y) return x > y ? c.b : c.a;
+  }
+  return c.b;
+}
+
+/** "YYYY-MM-DDTHH:mm:ss" followed by fractions and Z or +00:00. */
+function isUtcIso(iso: string): boolean {
+  if (iso.length < 20 || iso.charCodeAt(10) !== 84 || iso.charCodeAt(13) !== 58 || iso.charCodeAt(16) !== 58) return false;
+  const last = iso.charCodeAt(iso.length - 1);
+  return last === 90 || iso.endsWith('+00:00');
+}
+
 /** YYYY-MM-DD of an ISO date-time, in local time. */
 export function dayOf(iso: string | undefined): string {
   if (!iso) return '';
   if (iso.length === 10 && DAY_ONLY.test(iso)) return iso;
+  if (isUtcIso(iso)) {
+    const day = localDayOfUtc(iso);
+    if (day !== undefined) return day;
+  }
   const hit = dayCache.get(iso);
   if (hit !== undefined) return hit;
   const d = new Date(iso);

@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
 import { WALK_IN_CUSTOMER_ID } from '@/data/defaults';
-import { formatCnic, rs } from '@/lib/showroom/format';
+import { cmpName, formatCnic, rs } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { Customer } from '@/types/showroom';
 import { AttachmentsPanel } from './AttachmentsPanel';
@@ -151,7 +151,7 @@ export function CustomerPicker({
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const customers = useMemo(
-    () => data.customers.filter((c) => !c.isDeleted && c.isActive !== false && c.id !== WALK_IN_CUSTOMER_ID).sort((a, b) => a.name.localeCompare(b.name)),
+    () => data.customers.filter((c) => !c.isDeleted && c.isActive !== false && c.id !== WALK_IN_CUSTOMER_ID).sort((a, b) => cmpName(a.name, b.name)),
     [data.customers]
   );
   const selected = value === WALK_IN_CUSTOMER_ID ? { name: 'Walk-in customer', phone: '' } : derived.customerById.get(value);

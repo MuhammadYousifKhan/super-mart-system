@@ -28,6 +28,13 @@ export interface TableDef {
   indexes?: string[][];
   /** Not downloaded in bulk: fetched when a screen needs it (photos and documents). */
   onDemand?: boolean;
+  /**
+   * Downloaded and kept on this device's disk, but not loaded into memory: read from disk when a
+   * screen shows it. For tables that only grow and that no balance depends on (the activity log).
+   */
+  diskOnly?: boolean;
+  /** Indexes of the copy on this device (for disk-only tables, which are searched on disk). */
+  localIndexes?: string[];
 }
 
 const c = (field: string, type: PgType, required = false): ColumnDef => ({ field, type, required });
@@ -424,6 +431,8 @@ export const TABLES: TableDef[] = [
   {
     name: 'audit_log',
     insertOnly: true,
+    diskOnly: true,
+    localIndexes: ['at', 'recordId', 'userName', 'entity', 'action', '[userName+at]', '[entity+at]', '[action+at]'],
     columns: [
       ...base,
       c('at', 'timestamptz', true),
@@ -470,8 +479,11 @@ export const TABLES: TableDef[] = [
 
 export const TABLE_BY_NAME: Record<string, TableDef> = Object.fromEntries(TABLES.map((t) => [t.name, t]));
 
-/** Tables downloaded in bulk and kept in memory. */
+/** Tables downloaded in bulk to this device. */
 export const SYNCED_TABLES = TABLES.filter((t) => !t.onDemand).map((t) => t.name);
+
+/** Of those, the tables held in memory (everything the balances are worked out from). */
+export const MEMORY_TABLES = TABLES.filter((t) => !t.onDemand && !t.diskOnly).map((t) => t.name);
 
 /** camelCase field -> snake_case column. */
 export function toColumn(field: string): string {

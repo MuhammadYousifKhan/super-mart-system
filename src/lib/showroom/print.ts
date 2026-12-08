@@ -21,7 +21,7 @@ import type {
   WarrantyClaim,
 } from '@/types/showroom';
 import { CLAIM_STATUS_LABEL } from './warranty';
-import { revenueDate, type Derived } from './derive';
+import { ledgerOf, revenueDate, type Derived } from './derive';
 import { addPeriods } from './installments';
 import { dayOf, fmtDate, fmtDateTime, num, rs } from './format';
 import { label as L, methodLabel, modeLabel, type LabelKey } from './printLabels';
@@ -403,7 +403,7 @@ function modelLabel(ctx: PrintCtx, modelId: string | undefined) {
 /** Customer balance right after a receipt (from the ledger, in order). */
 function balanceAfter(ctx: PrintCtx, p: Payment): number | undefined {
   if (p.partyType !== 'customer') return undefined;
-  const entries = ctx.derived.ledger.filter((e) => e.book === 'customer' && e.ownerId === p.partyId);
+  const entries = ledgerOf(ctx.derived, 'customer', p.partyId);
   let bal = 0;
   let found: number | undefined;
   for (const e of entries) {
@@ -433,7 +433,7 @@ export function receiptHtml(ctx: PrintCtx, p: Payment): string {
   const applied = (p.allocations || [])
     .map((a) => {
       const s = d.saleById.get(a.saleId);
-      const inst = a.installmentId ? ctx.data.installments.find((i) => i.id === a.installmentId) : undefined;
+      const inst = a.installmentId ? ctx.derived.installmentById.get(a.installmentId) : undefined;
       const what = inst
         ? `${s?.number || ''} · ${esc(L('installmentNo', lang))} ${ltr(inst.seq)} (${ltr(fmtDate(inst.dueDate))})`
         : `${s?.number || ''}`;
@@ -702,7 +702,7 @@ function receiptEscPos(ctx: PrintCtx, p: Payment, cols: PaperColumns): Uint8Arra
     b.rule('-').line('Applied to:');
     for (const a of p.allocations) {
       const sale = d.saleById.get(a.saleId);
-      const inst = a.installmentId ? ctx.data.installments.find((i) => i.id === a.installmentId) : undefined;
+      const inst = a.installmentId ? ctx.derived.installmentById.get(a.installmentId) : undefined;
       b.row(`${sale?.number || ''}${inst ? ` inst. ${inst.seq}` : ''}`, rs(a.amount));
     }
   }

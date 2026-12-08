@@ -5,10 +5,9 @@ import type {
   LateFeeType,
   PaymentAllocation,
   Sale,
-  ShowroomData,
 } from '@/types/showroom';
 import { isDelivered, lateFeeDay, revenueDate, type Derived } from './derive';
-import { parseDay, round0, round2, todayStr } from './format';
+import { cmpText, parseDay, round0, round2, todayStr } from './format';
 
 /** Date `n` periods after `start` (YYYY-MM-DD). Monthly keeps the day of month where it can. */
 export function addPeriods(start: string, n: number, frequency: InstallmentFrequency): string {
@@ -79,10 +78,11 @@ export const LATE_FEE_TYPE_LABEL: Record<LateFeeType, string> = { fixed: 'Fixed 
  * Installments that are overdue past the grace days and have no late fee yet. The fee date is
  * fixed by the due date, so whichever PC charges it, the result is the same.
  */
-export function lateFeesDue(data: ShowroomData, d: Derived, today = todayStr()): Array<Pick<Installment, 'id' | 'lateFee' | 'lateFeeAssessedAt'>> {
+export function lateFeesDue(d: Derived, today = todayStr()): Array<Pick<Installment, 'id' | 'lateFee' | 'lateFeeAssessedAt'>> {
   const out: Array<Pick<Installment, 'id' | 'lateFee' | 'lateFeeAssessedAt'>> = [];
-  for (const i of data.installments) {
-    if (i.isDeleted || i.lateFee) continue;
+  // Only installments with something still to pay are looked at, not every installment ever made.
+  for (const i of d.openInstallments.values()) {
+    if (i.lateFee || i.dueDate >= today) continue;
     const sale = d.saleById.get(i.saleId);
     const plan = sale?.plan;
     if (!sale || !plan?.lateFeeEnabled || sale.status === 'returned' || sale.status === 'cancelled') continue;
@@ -97,11 +97,11 @@ export function lateFeesDue(data: ShowroomData, d: Derived, today = todayStr()):
 }
 
 /** Open (delivered, not fully paid) sales of a customer, oldest first. */
-export function openSalesOf(customerId: string, data: ShowroomData, d: Derived): Sale[] {
-  return data.sales
-    .filter((s) => !s.isDeleted && s.customerId === customerId && isDelivered(s) && s.status !== 'returned')
+export function openSalesOf(customerId: string, d: Derived): Sale[] {
+  return (d.salesByCustomer.get(customerId) || [])
+    .filter((s) => isDelivered(s) && s.status !== 'returned')
     .filter((s) => (d.saleFin.get(s.id)?.balance || 0) > 0.5)
-    .sort((a, b) => revenueDate(a).localeCompare(revenueDate(b)));
+    .sort((a, b) => cmpText(revenueDate(a), revenueDate(b)) || cmpText(a.createdAt, b.createdAt));
 }
 
 /**
@@ -114,15 +114,14 @@ export function allocateReceipt(args: {
   amount: number;
   customerId: string;
   saleId?: string;
-  data: ShowroomData;
   derived: Derived;
 }): { allocations: PaymentAllocation[]; unallocated: number } {
-  const { data, derived: d } = args;
+  const { derived: d } = args;
   let left = round2(args.amount);
   const allocations: PaymentAllocation[] = [];
   const sales = args.saleId
     ? [d.saleById.get(args.saleId)].filter((s): s is Sale => !!s)
-    : openSalesOf(args.customerId, data, d);
+    : openSalesOf(args.customerId, d);
 
   for (const sale of sales) {
     if (left <= 0) break;

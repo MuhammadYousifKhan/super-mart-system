@@ -24,9 +24,23 @@ import type {
   ShowroomData,
   UnitStatus,
 } from '@/types/showroom';
-import { isDelivered, revenueDate, unitStatusOf, type Derived, type LedgerBook, type LedgerEntry, type UnitCost } from './derive';
+import {
+  accountLinesFrom,
+  cmpEntry,
+  dayBounds,
+  daysOf,
+  isDelivered,
+  lateFeeLines,
+  ledgerOf,
+  revenueDate,
+  unitStatusOf,
+  type Derived,
+  type LedgerBook,
+  type LedgerEntry,
+  type UnitCost,
+} from './derive';
 import { addPeriods } from './installments';
-import { dayOf, monthKey, parseDay, round2, todayStr } from './format';
+import { cmpName, cmpText, dayOf, dayRangeTest, monthKey, parseDay, round2, todayStr } from './format';
 
 // ------------------------------------------------------------------
 // Shared helpers
@@ -165,10 +179,13 @@ export function saleEconomics(sale: Sale, d: Derived): SaleEconomics {
 }
 
 /** Delivered sales (open, paid or later returned) whose revenue day is in the range. */
-export function deliveredSales(data: ShowroomData, f: Filters): Sale[] {
-  return live(data.sales)
-    .filter((s) => isDelivered(s) && branchOk(s.branchId, f.branch) && inRange(dayOf(revenueDate(s)), f.range))
-    .sort((a, b) => revenueDate(a).localeCompare(revenueDate(b)));
+export function deliveredSales(d: Pick<Derived, 'salesByRevenueDay'>, f: Filters): Sale[] {
+  // Only the days in the range are looked at, not every sale ever made.
+  const out: Sale[] = [];
+  for (const list of daysOf(d.salesByRevenueDay, f.range?.from, f.range?.to)) {
+    for (const s of list) if (isDelivered(s) && branchOk(s.branchId, f.branch)) out.push(s);
+  }
+  return out.sort((a, b) => cmpText(revenueDate(a), revenueDate(b)));
 }
 
 // ------------------------------------------------------------------
@@ -239,7 +256,7 @@ export function stockReport(
       salePrice: u.salePrice,
     });
   }
-  rows.sort((a, b) => a.model.localeCompare(b.model) || b.days - a.days);
+  rows.sort((a, b) => cmpName(a.model, b.model) || b.days - a.days);
 
   const byModelMap = new Map<string, StockModelRow & { colorSet: Map<string, number> }>();
   for (const r of rows) {
@@ -258,7 +275,7 @@ export function stockReport(
   }
   const byModel = [...byModelMap.values()]
     .map(({ colorSet, ...m }) => ({ ...m, colors: [...colorSet].map(([c, n]) => `${c} ${n}`).join(', ') }))
-    .sort((a, b) => b.inStock - a.inStock || a.model.localeCompare(b.model));
+    .sort((a, b) => b.inStock - a.inStock || cmpName(a.model, b.model));
 
   return {
     rows,
@@ -308,7 +325,7 @@ export function partsStock(data: ShowroomData, d: Derived): PartStockRow[] {
         saleValue: round2(Math.max(0, qty) * p.salePrice),
       };
     })
-    .sort((a, b) => Number(b.low) - Number(a.low) || a.name.localeCompare(b.name));
+    .sort((a, b) => Number(b.low) - Number(a.low) || cmpName(a.name, b.name));
 }
 
 // ------------------------------------------------------------------
@@ -358,12 +375,12 @@ export function warrantyLines(model: ScooterModel | undefined, start: string | u
 }
 
 export function unitHistory(data: ShowroomData, d: Derived, unitId: string, today = todayStr()): UnitHistory | undefined {
-  const unit = data.units.find((u) => u.id === unitId);
+  const unit = d.unitById.get(unitId) || data.units.find((u) => u.id === unitId);
   if (!unit) return undefined;
   const model = d.modelById.get(unit.modelId);
-  const sales = data.sales
-    .filter((s) => !s.isDeleted && s.lines.some((l) => l.kind === 'unit' && l.unitId === unitId))
-    .sort((a, b) => a.date.localeCompare(b.date))
+  const sales = (d.salesByUnit.get(unitId) || [])
+    .slice()
+    .sort((a, b) => cmpText(a.date, b.date))
     .map((sale) => {
       const c = d.customerById.get(sale.customerId);
       const fin = d.saleFin.get(sale.id);
@@ -380,7 +397,7 @@ export function unitHistory(data: ShowroomData, d: Derived, unitId: string, toda
     status: unitStatusOf(unit, d),
     cost: d.unitCost.get(unitId) || { purchase: unit.purchaseCost, extra: unit.extraCost, linked: 0, total: unit.purchaseCost + unit.extraCost },
     supplierName: unit.supplierId ? d.supplierById.get(unit.supplierId)?.name : undefined,
-    invoice: unit.purchaseInvoiceId ? data.purchase_invoices.find((p) => p.id === unit.purchaseInvoiceId) : undefined,
+    invoice: unit.purchaseInvoiceId ? d.purchaseById.get(unit.purchaseInvoiceId) || data.purchase_invoices.find((p) => p.id === unit.purchaseInvoiceId) : undefined,
     returnNumber: ret?.number,
     tradeInFrom: tradeIn
       ? { saleNumber: tiSale?.number, customer: d.customerById.get(tradeIn.customerId)?.name, agreedValue: tradeIn.agreedValue, date: tradeIn.date }
@@ -416,7 +433,7 @@ export interface SaleListRow {
 }
 
 export function salesList(data: ShowroomData, d: Derived, f: Filters): SaleListRow[] {
-  return deliveredSales(data, f).map((s) => {
+  return deliveredSales(d, f).map((s) => {
     const fin = d.saleFin.get(s.id);
     const ul = s.lines.find((l) => l.kind === 'unit');
     const u = ul?.unitId ? d.unitById.get(ul.unitId) : undefined;
@@ -457,7 +474,7 @@ export interface SalesGroupRow {
 /** Sales by day, model or salesperson. Returned sales are counted apart and left out of the value. */
 export function salesRegister(data: ShowroomData, d: Derived, f: Filters & { groupBy: SalesGroupBy }): SalesGroupRow[] {
   const map = new Map<string, SalesGroupRow>();
-  for (const s of deliveredSales(data, f)) {
+  for (const s of deliveredSales(d, f)) {
     const fin = d.saleFin.get(s.id);
     const unitLines = s.lines.filter((l) => l.kind === 'unit');
     const keys: Array<[string, string]> =
@@ -489,7 +506,7 @@ export function salesRegister(data: ShowroomData, d: Derived, f: Filters & { gro
     row.balance = round2(row.balance + (fin?.balance || 0));
   }
   const rows = [...map.values()];
-  if (f.groupBy === 'day') rows.sort((a, b) => a.key.localeCompare(b.key));
+  if (f.groupBy === 'day') rows.sort((a, b) => cmpText(a.key, b.key));
   else rows.sort((a, b) => b.value - a.value);
   return rows;
 }
@@ -525,7 +542,7 @@ export interface ScooterProfitRow {
  */
 export function profitPerScooter(data: ShowroomData, d: Derived, f: Filters): ScooterProfitRow[] {
   const rows: ScooterProfitRow[] = [];
-  for (const s of deliveredSales(data, f)) {
+  for (const s of deliveredSales(d, f)) {
     if (s.status === 'returned') continue;
     const e = saleEconomics(s, d);
     e.units.forEach((u, i) => {
@@ -564,7 +581,7 @@ export function partsMargin(data: ShowroomData, d: Derived, f: Filters): { net: 
   let net = 0;
   let cost = 0;
   let charges = 0;
-  for (const s of deliveredSales(data, f)) {
+  for (const s of deliveredSales(d, f)) {
     if (s.status === 'returned') continue;
     const e = saleEconomics(s, d);
     net += e.partsNet;
@@ -596,17 +613,18 @@ export interface CustomerDueRow {
 export function customerDues(data: ShowroomData, d: Derived, opts: { branch?: string; today?: string }): CustomerDueRow[] {
   const today = opts.today || todayStr();
   const rows: CustomerDueRow[] = [];
-  for (const c of live(data.customers)) {
-    const balance = d.customerBalance.get(c.id) || 0;
+  // Only customers who owe something are looked at, and only their own sales.
+  for (const [customerId, balance] of d.customerBalance) {
     if (balance <= 0.5) continue;
-    if (!branchOk(c.branchId, opts.branch)) continue;
-    const sales = live(data.sales).filter(
-      (s) => s.customerId === c.id && isDelivered(s) && s.status !== 'returned' && (d.saleFin.get(s.id)?.balance || 0) > 0.5
+    const c = d.customerById.get(customerId);
+    if (!c || !branchOk(c.branchId, opts.branch)) continue;
+    const sales = (d.salesByCustomer.get(c.id) || []).filter(
+      (s) => isDelivered(s) && s.status !== 'returned' && (d.saleFin.get(s.id)?.balance || 0) > 0.5
     );
     const days = sales.map((s) => dayOf(revenueDate(s)));
     if ((c.openingBalance || 0) > 0) days.push(dayOf(c.createdAt));
     if (!days.length) {
-      const first = d.ledger.find((e) => e.book === 'customer' && e.ownerId === c.id && e.debit > 0);
+      const first = ledgerOf(d, 'customer', c.id).find((e) => e.debit > 0);
       if (first) days.push(first.day);
     }
     const oldestDay = days.sort()[0] || today;
@@ -639,7 +657,7 @@ export function customerDues(data: ShowroomData, d: Derived, opts: { branch?: st
       promisedDate: promised,
     });
   }
-  return rows.sort((a, b) => a.oldestDay.localeCompare(b.oldestDay) || b.balance - a.balance);
+  return rows.sort((a, b) => cmpText(a.oldestDay, b.oldestDay) || b.balance - a.balance || cmpText(a.customerId, b.customerId));
 }
 
 export interface RecoveryRow {
@@ -663,7 +681,8 @@ export function recoveryList(data: ShowroomData, d: Derived, opts: { branch?: st
   const today = opts.today || todayStr();
   const until = addDays(today, opts.days ?? 7);
   const rows: RecoveryRow[] = [];
-  for (const s of live(data.sales)) {
+  // Only sales with a balance still due are looked at.
+  for (const s of d.openSales.values()) {
     if (!isDelivered(s) || s.status === 'returned' || !branchOk(s.branchId, opts.branch)) continue;
     const fin = d.saleFin.get(s.id);
     if (!fin || fin.balance <= 0.5) continue;
@@ -688,7 +707,7 @@ export function recoveryList(data: ShowroomData, d: Derived, opts: { branch?: st
       rows.push({ ...base, key: s.id, what: 'promise', dueDate: s.promisedDate, amount: fin.balance, daysLate: Math.max(0, daysBetween(s.promisedDate, today)) });
     }
   }
-  return rows.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.amount - a.amount);
+  return rows.sort((a, b) => cmpText(a.dueDate, b.dueDate) || b.amount - a.amount || cmpText(a.key, b.key));
 }
 
 // ------------------------------------------------------------------
@@ -729,7 +748,7 @@ export function payables(data: ShowroomData, d: Derived, opts: { today?: string 
   const rows: SupplierDueRow[] = [];
   const items: PayableItem[] = [];
   for (const s of live(data.suppliers)) {
-    const entries = d.ledger.filter((e) => e.book === 'supplier' && e.ownerId === s.id);
+    const entries = ledgerOf(d, 'supplier', s.id);
     if (!entries.length) continue;
     let pool = sum(entries.map((e) => e.debit));
     const billed = sum(entries.map((e) => e.credit));
@@ -768,8 +787,8 @@ export function payables(data: ShowroomData, d: Derived, opts: { today?: string 
       settled: round2(billed - Math.max(0, balance)),
     });
   }
-  rows.sort((a, b) => (a.oldestDay || '9999').localeCompare(b.oldestDay || '9999') || b.balance - a.balance);
-  items.sort((a, b) => a.day.localeCompare(b.day));
+  rows.sort((a, b) => cmpText(a.oldestDay || '9999', b.oldestDay || '9999') || b.balance - a.balance);
+  items.sort((a, b) => cmpText(a.day, b.day));
   return { rows, items };
 }
 
@@ -789,17 +808,16 @@ export function statement(
   range?: DateRange
 ): { opening: number; rows: StatementRow[]; closing: number; debit: number; credit: number } {
   const sign = (e: LedgerEntry) => (book === 'supplier' ? e.credit - e.debit : e.debit - e.credit);
-  const entries = d.ledger.filter((e) => e.book === book && e.ownerId === ownerId);
-  let opening = 0;
+  // An account (cash, bank) with a start date: only the range is read, not years of receipts.
+  const ranged = book === 'account' && range?.from ? accountLinesFrom(d, [ownerId], range.from, range.to) : undefined;
+  const entries = ranged ? ranged.lines : ledgerOf(d, book, ownerId);
+  const [lo, hi] = ranged ? [0, entries.length] : dayBounds(entries, range?.from, range?.to);
+  let opening = ranged ? ranged.opening : 0;
+  for (let i = 0; i < lo; i++) opening = round2(opening + sign(entries[i]));
   const rows: StatementRow[] = [];
-  let bal = 0;
-  for (const e of entries) {
-    if (range?.from && e.day < range.from) {
-      opening = round2(opening + sign(e));
-      continue;
-    }
-    if (range?.to && e.day > range.to) continue;
-    if (!rows.length) bal = opening;
+  let bal = opening;
+  for (let i = lo; i < hi; i++) {
+    const e = entries[i];
     bal = round2(bal + sign(e));
     rows.push({ ...e, balance: bal });
   }
@@ -839,10 +857,11 @@ export function purchaseRegister(
   f: Filters & { supplierId?: string; modelId?: string }
 ): { rows: PurchaseRegisterRow[]; invoices: number; total: number; extra: number; scooters: number } {
   const rows: PurchaseRegisterRow[] = [];
-  const unitById = new Map(data.units.map((u) => [u.id, u]));
+  // Deleted scooters are still listed on the invoices that brought them in.
+  const unitById = { get: (id: string) => d.unitById.get(id) || data.units.find((u) => u.id === id) };
   const invs = live(data.purchase_invoices)
     .filter((p) => inRange(p.date, f.range) && branchOk(p.branchId, f.branch) && (!f.supplierId || p.supplierId === f.supplierId))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
+    .sort((a, b) => cmpText(a.date, b.date) || cmpText(a.number, b.number));
   let invoices = 0;
   for (const inv of invs) {
     let any = false;
@@ -911,7 +930,7 @@ export function expenseReport(
 ): { rows: ExpenseRow[]; months: string[]; pivot: ExpensePivotRow[]; total: number; linkedTotal: number } {
   const list = live(data.expenses)
     .filter((e) => inRange(e.date, f.range) && branchOk(e.branchId, f.branch))
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => cmpText(a.date, b.date));
   const rows: ExpenseRow[] = list.map((e) => ({
     id: e.id,
     number: e.number,
@@ -979,23 +998,27 @@ export function cashBook(
   f: Filters & { accountId?: string }
 ): { opening: number; rows: CashBookRow[]; days: CashDayRow[]; closing: number; totalIn: number; totalOut: number } {
   const all = !f.accountId || f.accountId === 'all';
-  const entries = d.ledger.filter(
-    (e) => e.book === 'account' && (all || e.ownerId === f.accountId) && (e.source === 'opening' || branchOk(e.branchId, f.branch))
-  );
+  const counts = (e: LedgerEntry) => e.source === 'opening' || branchOk(e.branchId, f.branch);
+  // Each account's own ledger is already in order: only the lines inside the range are gathered and sorted.
+  const ownerIds = all ? [...d.accountBalance.keys()] : [f.accountId!];
   let opening = 0;
-  let bal = 0;
-  let started = false;
+  let entries: LedgerEntry[] = [];
+  if (f.range?.from) {
+    // A range with a start date (a day, a month): only those days are read.
+    const r = accountLinesFrom(d, ownerIds, f.range.from, f.range.to, counts);
+    opening = r.opening;
+    entries = r.lines;
+  } else {
+    for (const id of ownerIds) {
+      const list = ledgerOf(d, 'account', id);
+      const [, hi] = dayBounds(list, undefined, f.range?.to);
+      for (let i = 0; i < hi; i++) if (counts(list[i])) entries.push(list[i]);
+    }
+    if (ownerIds.length > 1) entries.sort(cmpEntry);
+  }
+  let bal = opening;
   const rows: CashBookRow[] = [];
   for (const e of entries) {
-    if (f.range?.from && e.day < f.range.from) {
-      opening = round2(opening + e.debit - e.credit);
-      continue;
-    }
-    if (f.range?.to && e.day > f.range.to) continue;
-    if (!started) {
-      bal = opening;
-      started = true;
-    }
     bal = round2(bal + e.debit - e.credit);
     rows.push({
       id: e.id,
@@ -1096,41 +1119,36 @@ export function profitAndLoss(data: ShowroomData, d: Derived, f: Filters): { mon
     if (!map.has(m)) map.set(m, emptyPnl(m));
     return map.get(m)!;
   };
-  for (const s of live(data.sales)) {
-    if (!branchOk(s.branchId, f.branch)) continue;
-    if (isDelivered(s)) {
-      const e = saleEconomics(s, d);
-      if (inRange(e.day, f.range)) {
-        const r = row(e.day);
-        r.scooterSales += e.units.reduce((t, u) => t + u.net, 0);
-        r.partsSales += e.partsNet;
-        r.charges += e.charges;
-        r.markup += e.markup;
-        r.cogsScooters += e.units.reduce((t, u) => t + u.cost.total, 0);
-        r.cogsParts += e.partsCost;
-        r.cogsFree += e.freeCost;
-      }
-      if (s.status === 'returned' && s.returnInfo) {
-        const day = dayOf(s.returnInfo.date);
-        if (inRange(day, f.range)) {
-          const r = row(day);
-          r.returns -= s.total;
-          r.cogsReturned -= e.cogs;
-          r.deductions += s.returnInfo.deduction || 0;
-        }
-      }
+  const inDays = dayRangeTest(f.range?.from, f.range?.to);
+  // Sales whose revenue falls in the range: from the by-day index, not every sale ever made.
+  for (const s of deliveredSales(d, f)) {
+    const e = saleEconomics(s, d);
+    const r = row(e.day);
+    r.scooterSales += e.units.reduce((t, u) => t + u.net, 0);
+    r.partsSales += e.partsNet;
+    r.charges += e.charges;
+    r.markup += e.markup;
+    r.cogsScooters += e.units.reduce((t, u) => t + u.cost.total, 0);
+    r.cogsParts += e.partsCost;
+    r.cogsFree += e.freeCost;
+  }
+  // Returns and cancelled bookings: the status is checked first, so the date work is for these few only.
+  for (const s of data.sales) {
+    if (s.isDeleted || (s.status !== 'returned' && s.status !== 'cancelled') || !branchOk(s.branchId, f.branch)) continue;
+    if (s.status === 'returned' && s.returnInfo && inDays(s.returnInfo.date)) {
+      const r = row(dayOf(s.returnInfo.date));
+      r.returns -= s.total;
+      r.cogsReturned -= saleEconomics(s, d).cogs;
+      r.deductions += s.returnInfo.deduction || 0;
     }
-    if (s.status === 'cancelled' && s.cancelInfo?.forfeit) {
-      const day = dayOf(s.cancelInfo.date);
-      if (inRange(day, f.range)) row(day).forfeits += s.cancelInfo.forfeit;
+    if (s.status === 'cancelled' && s.cancelInfo?.forfeit && inDays(s.cancelInfo.date)) {
+      row(dayOf(s.cancelInfo.date)).forfeits += s.cancelInfo.forfeit;
     }
   }
-  for (const i of live(data.installments) as Installment[]) {
-    if (!i.lateFee) continue;
-    const s = d.saleById.get(i.saleId);
-    if (!s || !branchOk(s.branchId, f.branch)) continue;
-    const day = dayOf(i.lateFeeAssessedAt || i.dueDate);
-    if (inRange(day, f.range)) row(day).lateFees += i.lateFee;
+  // Late fees: only installments that were charged one are looked at.
+  for (const fee of lateFeeLines(d)) {
+    if (!branchOk(fee.branchId, f.branch) || !inRange(fee.day, f.range)) continue;
+    row(fee.day).lateFees += fee.debit;
   }
   const categories = new Set<string>();
   for (const e of live(data.expenses)) {
@@ -1152,7 +1170,7 @@ export function profitAndLoss(data: ShowroomData, d: Derived, f: Filters): { mon
     r.net = round2(r.gross + r.otherIncome - r.opex);
     return r;
   };
-  const months = [...map.values()].map(finish).sort((a, b) => a.month.localeCompare(b.month));
+  const months = [...map.values()].map(finish).sort((a, b) => cmpText(a.month, b.month));
   const total = emptyPnl('Total');
   for (const m of months) {
     for (const k of ['scooterSales', 'partsSales', 'charges', 'markup', 'returns', 'cogsScooters', 'cogsParts', 'cogsFree', 'cogsReturned', 'lateFees', 'deductions', 'forfeits'] as const) {
@@ -1190,27 +1208,28 @@ export function installmentCollection(data: ShowroomData, d: Derived, f: Filters
     const s = d.saleById.get(saleId);
     return s && s.status !== 'returned' && s.status !== 'cancelled' && branchOk(s.branchId, f.branch) ? s : undefined;
   };
-  const instIds = new Set<string>();
-  for (const i of live(data.installments)) {
-    if (!activeSale(i.saleId)) continue;
-    instIds.add(i.id);
-    if (inRange(i.dueDate, f.range)) {
-      const r = row(i.dueDate);
-      r.dueCount += 1;
-      r.due += i.amount;
-      const fin = d.instFin.get(i.id);
-      if (fin?.state === 'overdue') r.stillOverdue += fin.remaining;
-    }
-    if (i.lateFee) {
-      const day = dayOf(i.lateFeeAssessedAt || i.dueDate);
-      if (inRange(day, f.range)) row(day).lateFees += i.lateFee;
-    }
+  for (const i of data.installments) {
+    // The cheap date test first: most installments are outside the range.
+    if (i.isDeleted || !inRange(i.dueDate, f.range) || !activeSale(i.saleId)) continue;
+    const r = row(i.dueDate);
+    r.dueCount += 1;
+    r.due += i.amount;
+    const fin = d.instFin.get(i.id);
+    if (fin?.state === 'overdue') r.stillOverdue += fin.remaining;
   }
-  for (const p of effectivePayments(data, d)) {
-    if (p.direction !== 'in' || p.partyType !== 'customer') continue;
+  for (const fee of lateFeeLines(d)) {
+    if (!inRange(fee.day, f.range)) continue;
+    const i = d.installmentById.get(fee.sourceId);
+    if (i && activeSale(i.saleId)) row(fee.day).lateFees += fee.debit;
+  }
+  const countsInst = (id: string | undefined) => {
+    const i = id ? d.installmentById.get(id) : undefined;
+    return !!i && !!activeSale(i.saleId);
+  };
+  for (const list of daysOf(d.paymentsByDay, f.range?.from, f.range?.to)) for (const p of list) {
+    if (p.reversalOfId || p.direction !== 'in' || p.partyType !== 'customer' || d.reversedIds.has(p.id)) continue;
     const day = dayOf(p.date);
-    if (!inRange(day, f.range)) continue;
-    const amt = (p.allocations || []).filter((a) => a.installmentId && instIds.has(a.installmentId)).reduce((t, a) => t + a.amount, 0);
+    const amt = (p.allocations || []).filter((a) => countsInst(a.installmentId)).reduce((t, a) => t + a.amount, 0);
     if (amt <= 0) continue;
     const r = row(day);
     r.collected += amt;
@@ -1225,7 +1244,7 @@ export function installmentCollection(data: ShowroomData, d: Derived, f: Filters
       stillOverdue: round2(r.stillOverdue),
       rate: r.due > 0 ? round2((r.collected / r.due) * 100) : 0,
     }))
-    .sort((a, b) => a.month.localeCompare(b.month));
+    .sort((a, b) => cmpText(a.month, b.month));
   const total: CollectionRow = {
     month: 'Total',
     dueCount: rows.reduce((t, r) => t + r.dueCount, 0),
@@ -1265,9 +1284,15 @@ export interface WarrantyExpiryRow {
 export function warrantyExpiry(data: ShowroomData, d: Derived, opts: { today?: string; withinDays: number; branch?: string }): WarrantyExpiryRow[] {
   const today = opts.today || todayStr();
   const rows: WarrantyExpiryRow[] = [];
-  for (const s of live(data.sales)) {
-    if ((s.status !== 'open' && s.status !== 'paid') || !branchOk(s.branchId, opts.branch)) continue;
-    const start = dayOf(s.deliveredAt || s.date);
+  // A warranty that started before this day has ended already: those sales are skipped unread.
+  let longest = 0;
+  for (const m of d.modelById.values()) for (const w of m.warranty || []) longest = Math.max(longest, (w.months || 0) + (w.extraMonths || 0));
+  const oldest = addDays(addPeriods(today, -longest, 'monthly'), -3);
+  for (const s of data.sales) {
+    if (s.isDeleted || (s.status !== 'open' && s.status !== 'paid') || !branchOk(s.branchId, opts.branch)) continue;
+    const began = s.deliveredAt || s.date;
+    if (!began || began.slice(0, 10) < oldest) continue;
+    const start = dayOf(began);
     const c = d.customerById.get(s.customerId);
     for (const l of s.lines) {
       if (l.kind !== 'unit' || !l.unitId) continue;
@@ -1295,7 +1320,7 @@ export function warrantyExpiry(data: ShowroomData, d: Derived, opts: { today?: s
       }
     }
   }
-  return rows.sort((a, b) => a.daysLeft - b.daysLeft);
+  return rows.sort((a, b) => a.daysLeft - b.daysLeft || cmpText(a.key, b.key));
 }
 
 // ------------------------------------------------------------------
@@ -1326,16 +1351,35 @@ export interface DashboardStats {
 export function dashboardStats(data: ShowroomData, d: Derived, opts: { branch?: string; today?: string }): DashboardStats {
   const today = opts.today || todayStr();
   const b = opts.branch;
-  const sales = live(data.sales).filter((s) => branchOk(s.branchId, b));
+  const isToday = dayRangeTest(today, today);
 
-  const deliveredToday = sales.filter((s) => isDelivered(s) && s.status !== 'returned' && dayOf(revenueDate(s)) === today);
-  // A booking keeps its booking date in `date`; once delivered it also has deliveredAt.
-  const bookingsToday = sales.filter((s) => (s.status === 'booked' || !!s.deliveredAt) && dayOf(s.date) === today);
+  // One pass over the sales: today's sales and bookings, open bookings and the newest few.
+  const deliveredToday: Sale[] = [];
+  const bookingsToday: Sale[] = [];
+  const openBookings: Sale[] = [];
+  const RECENT = 8;
+  const recent: Sale[] = [];
+  const when = (s: Sale) => s.deliveredAt || s.date;
+  for (const s of d.salesByRevenueDay.get(today) || []) {
+    if (branchOk(s.branchId, b) && isDelivered(s) && s.status !== 'returned') deliveredToday.push(s);
+  }
+  for (const s of data.sales) {
+    if (s.isDeleted || !branchOk(s.branchId, b)) continue;
+    // A booking keeps its booking date in `date`; once delivered it also has deliveredAt.
+    if ((s.status === 'booked' || !!s.deliveredAt) && isToday(s.date)) bookingsToday.push(s);
+    if (s.status === 'booked') openBookings.push(s);
+    if (s.status !== 'cancelled' && (recent.length < RECENT || when(s) > when(recent[recent.length - 1]))) {
+      // Kept newest first; the list never grows past a few rows.
+      let at = recent.length;
+      while (at > 0 && when(recent[at - 1]) < when(s)) at--;
+      recent.splice(at, 0, s);
+      if (recent.length > RECENT) recent.pop();
+    }
+  }
+  openBookings.sort((x, y) => cmpText(x.date, y.date));
 
   const cashToday = sum(
-    live(data.payments)
-      .filter((p) => p.partyType === 'customer' && dayOf(p.date) === today && branchOk(p.branchId, b))
-      .map(paymentCashEffect)
+    (d.paymentsByDay.get(today) || []).filter((p) => p.partyType === 'customer' && branchOk(p.branchId, b)).map(paymentCashEffect)
   );
 
   const accounts = live(data.accounts).filter((a) => a.isActive !== false && branchOk(a.branchId, b));
@@ -1356,11 +1400,12 @@ export function dashboardStats(data: ShowroomData, d: Derived, opts: { branch?: 
       stockCost += d.unitCost.get(u.id)?.total ?? u.purchaseCost;
     }
   }
-  const stockByModel = [...stockMap.values()].sort((a, b2) => b2.count - a.count || a.label.localeCompare(b2.label));
+  const stockByModel = [...stockMap.values()].sort((a, b2) => b2.count - a.count || cmpName(a.label, b2.label));
 
   const dueToday = { count: 0, amount: 0 };
   const overdue = { count: 0, amount: 0 };
-  for (const i of live(data.installments)) {
+  // Only installments with something left to pay, not every installment ever made.
+  for (const i of d.openInstallments.values()) {
     const s = d.saleById.get(i.saleId);
     if (!s || !branchOk(s.branchId, b)) continue;
     const f = d.instFin.get(i.id);
@@ -1381,7 +1426,7 @@ export function dashboardStats(data: ShowroomData, d: Derived, opts: { branch?: 
       const dueDay = `${month}-${String(Math.min(28, Math.max(1, item.dayOfMonth || 1))).padStart(2, '0')}`;
       return { item, dueDay, overdue: dueDay <= today };
     })
-    .sort((a, b2) => a.dueDay.localeCompare(b2.dueDay));
+    .sort((a, b2) => cmpText(a.dueDay, b2.dueDay));
 
   return {
     todaySales: {
@@ -1401,9 +1446,9 @@ export function dashboardStats(data: ShowroomData, d: Derived, opts: { branch?: 
     overdue: { count: overdue.count, amount: round2(overdue.amount) },
     owedToSuppliers: sum([...d.supplierBalance.values()].filter((v) => v > 0)),
     receivables: sum(
-      live(data.customers)
-        .filter((c) => branchOk(c.branchId, b))
-        .map((c) => Math.max(0, d.customerBalance.get(c.id) || 0))
+      [...d.customerBalance]
+        .filter(([id, bal]) => bal > 0 && branchOk(d.customerById.get(id)?.branchId, b) && d.customerById.has(id))
+        .map(([, bal]) => bal)
     ),
     lowStockParts: live(data.parts)
       .filter((p) => p.isActive !== false)
@@ -1415,10 +1460,7 @@ export function dashboardStats(data: ShowroomData, d: Derived, opts: { branch?: 
       return r.status !== 'handed' && s && s.status !== 'returned' && s.status !== 'cancelled' && branchOk(s.branchId, b);
     }).length,
     recurringDue,
-    openBookings: sales.filter((s) => s.status === 'booked').sort((a, b2) => a.date.localeCompare(b2.date)),
-    recentSales: sales
-      .filter((s) => s.status !== 'cancelled')
-      .sort((a, b2) => (b2.deliveredAt || b2.date).localeCompare(a.deliveredAt || a.date))
-      .slice(0, 8),
+    openBookings,
+    recentSales: recent,
   };
 }

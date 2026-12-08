@@ -13,7 +13,7 @@ import { EmptyState, Field, Page, PageHeader, REGISTRATION_LABEL, RegistrationBa
 import { daysSince } from '@/components/showroom/parties/partyUtils';
 import { useShowroom } from '@/contexts/useShowroom';
 import { revenueDate } from '@/lib/showroom/derive';
-import { dayOf, fmtDate, rs, todayStr } from '@/lib/showroom/format';
+import { cmpText, dayOf, fmtDate, rs, todayStr } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { Registration, RegistrationStatus } from '@/types/showroom';
 import { useShowMore } from '@/components/showroom/showMore';
@@ -40,7 +40,7 @@ export default function Registrations() {
           const model = derived.modelById.get(unit?.modelId || '');
           return { r, sale, customer, unit, model, returned: sale?.status === 'returned' || sale?.status === 'cancelled' };
         })
-        .sort((a, b) => (a.sale ? revenueDate(a.sale) : '').localeCompare(b.sale ? revenueDate(b.sale) : '')),
+        .sort((a, b) => cmpText(a.sale ? revenueDate(a.sale) : '', b.sale ? revenueDate(b.sale) : '')),
     [data.registrations, derived]
   );
 

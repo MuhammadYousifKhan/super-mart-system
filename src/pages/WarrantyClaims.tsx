@@ -14,7 +14,7 @@ import { ConfirmDialog } from '@/components/showroom/settings/ConfirmDialog';
 import { usePrintCtx } from '@/components/showroom/printing';
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
-import { fmtDate, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDate, todayStr } from '@/lib/showroom/format';
 import { printWarrantyClaim } from '@/lib/showroom/print';
 import { daysBetween } from '@/lib/showroom/reports';
 import { CLAIM_NEXT, CLAIM_STATUS_LABEL, WHOLE_SCOOTER, claimCoverage, deliveredSaleOf, partCoverage } from '@/lib/showroom/warranty';
@@ -55,7 +55,7 @@ export default function WarrantyClaims() {
           const unit = c.unitId ? derived.unitById.get(c.unitId) : undefined;
           return { c, unit, model: derived.modelById.get(unit?.modelId || ''), customer: derived.customerById.get(c.customerId), sale: derived.saleById.get(c.saleId) };
         })
-        .sort((a, b) => b.c.date.localeCompare(a.c.date) || b.c.number.localeCompare(a.c.number)),
+        .sort((a, b) => cmpText(b.c.date, a.c.date) || cmpText(b.c.number, a.c.number)),
     [data.warranty_claims, derived]
   );
 
@@ -337,7 +337,7 @@ function NewClaimDialog({ open, presetUnitId, onOpenChange }: { open: boolean; p
         if (hay.includes(t)) out.push({ saleId: s.id, partId: p.id, number: s.number, customer: customer?.name || '-', part: p.name, qty: l.qty, date: s.date });
       }
     }
-    return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
+    return out.sort((a, b) => cmpText(b.date, a.date)).slice(0, 8);
   }, [kind, search, data.sales, derived]);
 
   const unit = kind === 'unit' && unitId ? derived.unitById.get(unitId) : undefined;

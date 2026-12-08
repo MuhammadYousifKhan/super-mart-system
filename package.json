@@ -13,7 +13,9 @@
     "electron:start": "npm run build && electron .",
     "icons": "electron scripts/make-icons.cjs",
     "dist": "npm run build && electron-builder --win nsis portable",
-    "db:sql": "node scripts/gen-showroom-sql.ts"
+    "db:sql": "node scripts/gen-showroom-sql.ts",
+    "bench": "esbuild scripts/bench/run.ts --bundle --platform=node --format=esm --alias:@=./src --outfile=node_modules/.cache/bench/run.mjs --log-level=warning && node --max-old-space-size=8192 node_modules/.cache/bench/run.mjs",
+    "bench:check": "esbuild scripts/bench/check.ts --bundle --platform=node --format=esm --alias:@=./src --outfile=node_modules/.cache/bench/check.mjs --log-level=warning && node node_modules/.cache/bench/check.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

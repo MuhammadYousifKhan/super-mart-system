@@ -82,10 +82,12 @@ export const Sidebar = memo(function Sidebar({ open, onClose }: { open: boolean;
   const { can } = useAuth();
   const { settings, derived, data, branches, branchId } = useShowroom();
 
-  const overdue = useMemo(
-    () => data.installments.filter((i) => !i.isDeleted && derived.instFin.get(i.id)?.state === 'overdue').length,
-    [data.installments, derived]
-  );
+  // Only installments still to be paid are counted, not every installment ever made.
+  const overdue = useMemo(() => {
+    let n = 0;
+    for (const i of derived.openInstallments.values()) if (derived.instFin.get(i.id)?.state === 'overdue') n++;
+    return n;
+  }, [derived]);
   const pendingRegs = useMemo(
     () => data.registrations.filter((r) => !r.isDeleted && r.status !== 'handed' && derived.saleById.get(r.saleId)?.status !== 'returned').length,
     [data.registrations, derived]

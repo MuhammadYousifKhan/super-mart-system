@@ -11,9 +11,9 @@ import { EmptyState, InstallmentBadge, Page, PageHeader, SaleStatusBadge, StatTi
 import { ReceivePaymentDialog } from '@/components/showroom/PaymentDialogs';
 import { useAuth } from '@/contexts/useAuth';
 import { useShowroom } from '@/contexts/useShowroom';
-import { type InstallmentFin } from '@/lib/showroom/derive';
+import { type InstallmentFin, daysOf } from '@/lib/showroom/derive';
 import { addPeriods } from '@/lib/showroom/installments';
-import { dayOf, fmtDate, parseDay, rs, todayStr } from '@/lib/showroom/format';
+import { cmpText, dayOf, fmtDate, parseDay, rs, todayStr } from '@/lib/showroom/format';
 import { fillTemplate, openWhatsApp } from '@/lib/showroom/messaging';
 import { printReport, type ReportColumn } from '@/lib/reportExport';
 import { cn } from '@/lib/utils';
@@ -52,16 +52,16 @@ export default function Installments() {
 
   const open = useMemo<InstRow[]>(() => {
     const rows: InstRow[] = [];
-    for (const inst of data.installments) {
-      if (inst.isDeleted) continue;
+    // Only installments still to be paid, not every installment ever made.
+    for (const inst of derived.openInstallments.values()) {
       const fin = derived.instFin.get(inst.id);
       const sale = derived.saleById.get(inst.saleId);
       if (!fin || !sale || sale.status === 'returned' || sale.status === 'cancelled' || fin.remaining <= 0.5) continue;
       rows.push({ inst, sale, customer: derived.customerById.get(sale.customerId), fin, ...scooterOf(sale) });
     }
-    return rows.sort((a, b) => a.inst.dueDate.localeCompare(b.inst.dueDate) || a.inst.seq - b.inst.seq);
+    return rows.sort((a, b) => cmpText(a.inst.dueDate, b.inst.dueDate) || a.inst.seq - b.inst.seq || cmpText(a.sale.number, b.sale.number));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.installments, derived]);
+  }, [derived]);
 
   const dueToday = open.filter((r) => r.fin.state === 'due_today');
   const overdue = open.filter((r) => r.fin.state === 'overdue').sort((a, b) => b.fin.daysLate - a.fin.daysLate);
@@ -84,7 +84,7 @@ export default function Installments() {
         .filter((s) => !s.isDeleted && !s.plan && s.promisedDate && (s.status === 'open' || s.status === 'paid'))
         .map((s) => ({ sale: s, fin: derived.saleFin.get(s.id)!, customer: derived.customerById.get(s.customerId), ...scooterOf(s) }))
         .filter((r) => r.fin && r.fin.balance > 0.5)
-        .sort((a, b) => (a.sale.promisedDate || '').localeCompare(b.sale.promisedDate || '')),
+        .sort((a, b) => cmpText(a.sale.promisedDate, b.sale.promisedDate)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data.sales, derived]
   );
@@ -100,7 +100,7 @@ export default function Installments() {
           const paidCount = insts.filter((i) => derived.instFin.get(i.id)?.state === 'paid').length;
           return { sale: s, fin: derived.saleFin.get(s.id)!, customer: derived.customerById.get(s.customerId), next, overdueCount, paidCount, count: insts.length, ...scooterOf(s) };
         })
-        .sort((a, b) => b.overdueCount - a.overdueCount || (a.next?.dueDate || '9').localeCompare(b.next?.dueDate || '9')),
+        .sort((a, b) => b.overdueCount - a.overdueCount || cmpText(a.next?.dueDate || '9', b.next?.dueDate || '9')),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data.sales, derived]
   );
@@ -108,13 +108,15 @@ export default function Installments() {
   const collectedThisMonth = useMemo(() => {
     const month = today.slice(0, 7);
     let t = 0;
-    for (const p of data.payments) {
-      if (p.isDeleted || p.reversalOfId || derived.reversedIds.has(p.id) || p.direction !== 'in' || p.partyType !== 'customer') continue;
-      if (dayOf(p.date).slice(0, 7) !== month) continue;
-      for (const a of p.allocations || []) if (a.installmentId) t += a.amount;
+    // Only this month's receipts, from the by-day index.
+    for (const list of daysOf(derived.paymentsByDay, `${month}-01`, `${month}-31`)) {
+      for (const p of list) {
+        if (p.reversalOfId || derived.reversedIds.has(p.id) || p.direction !== 'in' || p.partyType !== 'customer') continue;
+        for (const a of p.allocations || []) if (a.installmentId) t += a.amount;
+      }
     }
     return t;
-  }, [data.payments, derived.reversedIds, today]);
+  }, [derived, today]);
 
   const sum = (rows: InstRow[]) => rows.reduce((t, r) => t + r.fin.remaining, 0);
   const activePlans = plans.filter((p) => p.fin.balance > 0.5 && p.sale.status !== 'returned').length;

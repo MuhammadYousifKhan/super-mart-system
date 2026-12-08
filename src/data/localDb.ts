@@ -39,6 +39,10 @@ function localDbName(): string {
 class ShowroomLocalDb extends Dexie {
   outbox!: Table<OutboxItem, number>;
   meta!: Table<MetaItem, string>;
+  /** Quick-start copy of the in-memory tables, as blocks of text (see snapshot.ts). */
+  snapshot!: Table<string, string>;
+  /** Rows saved since that copy was written (table and id). */
+  journal!: Table<{ seq?: number; table: string; id: string }, number>;
 
   constructor() {
     super(localDbName());
@@ -49,6 +53,12 @@ class ShowroomLocalDb extends Dexie {
     stores.outbox = '++seq, table, rowId';
     stores.meta = 'key';
     this.version(1).stores(stores);
+    // Version 2: tables read from disk get the indexes their screens search by.
+    const indexed: Record<string, string> = {};
+    for (const t of TABLES) if (t.localIndexes?.length) indexed[t.name] = ['id', ...t.localIndexes].join(', ');
+    this.version(2).stores(indexed);
+    // Version 3: the quick-start copy and its journal.
+    this.version(3).stores({ snapshot: '', journal: '++seq' });
   }
 
   table_(name: string): Table<AnyRow, string> {

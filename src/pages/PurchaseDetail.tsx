@@ -16,8 +16,9 @@ import { PaymentSplitsEditor, defaultSplit, splitsTotal } from '@/components/sho
 import { PurchasePrintButton, ReceiptPrintButton } from '@/components/showroom/printing';
 import { QrStickerDialog } from '@/components/showroom/stock/QrStickerDialog';
 import { PAYMENT_METHOD_LABEL, unitStatusOf } from '@/lib/showroom/derive';
-import { fmtDate, fmtDateTime, rs, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDate, fmtDateTime, rs, todayStr } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
+import { RecordActivity } from '@/components/showroom/RecordActivity';
 import type { PaymentSplit, PurchaseInvoice, ScooterUnit } from '@/types/showroom';
 
 export default function PurchaseDetail() {
@@ -40,16 +41,19 @@ export default function PurchaseDetail() {
 
   const supplier = derived.supplierById.get(inv.supplierId) || data.suppliers.find((s) => s.id === inv.supplierId);
   const supplierBalance = derived.supplierBalance.get(inv.supplierId) || 0;
-  const unitsOf = (ids: string[] = []) => ids.map((uid) => data.units.find((u) => u.id === uid)).filter((u): u is ScooterUnit => !!u);
+  const unitsOf = (ids: string[] = []) => ids.map((uid) => derived.unitById.get(uid) || data.units.find((u) => u.id === uid)).filter((u): u is ScooterUnit => !!u);
   const allUnits = inv.lines.flatMap((l) => unitsOf(l.unitIds));
   const liveUnits = allUnits.filter((u) => !u.isDeleted);
-  const payments = data.payments.filter((p) => !p.isDeleted && (p.purchaseInvoiceId === inv.id || (p.reversalOfId && data.payments.find((o) => o.id === p.reversalOfId)?.purchaseInvoiceId === inv.id))).sort((a, b) => a.date.localeCompare(b.date));
+  // Only this supplier's payments are looked at (a reversal is filed under the same supplier).
+  const payments = (derived.paymentsByParty.get(inv.supplierId) || [])
+    .filter((p) => p.purchaseInvoiceId === inv.id || (p.reversalOfId && derived.paymentById.get(p.reversalOfId)?.purchaseInvoiceId === inv.id))
+    .sort((a, b) => cmpText(a.date, b.date));
   const paidOnInvoice = payments
     .filter((p) => !p.reversalOfId && !derived.reversedIds.has(p.id))
     .reduce((t, p) => t + p.amount, 0);
   const extraAccount = inv.extraCostsAccountId ? derived.accountById.get(inv.extraCostsAccountId) : undefined;
   const notInStock = liveUnits.filter((u) => u.status !== 'in_stock');
-  const activity = data.audit_log.filter((a) => a.recordId === inv.id || payments.some((p) => p.id === a.recordId)).sort((a, b) => b.at.localeCompare(a.at));
+  const activityIds = [inv.id, ...payments.map((p) => p.id)];
   const cancelled = inv.status === 'cancelled';
 
   return (
@@ -263,7 +267,8 @@ export default function PurchaseDetail() {
             </CardContent>
           </Card>
 
-          {activity.length > 0 && (
+          <RecordActivity ids={activityIds}>
+            {(activity) => activity.length > 0 && (
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">Activity</CardTitle>
@@ -279,7 +284,8 @@ export default function PurchaseDetail() {
                 ))}
               </CardContent>
             </Card>
-          )}
+            )}
+          </RecordActivity>
         </div>
       </div>
 

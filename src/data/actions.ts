@@ -48,9 +48,9 @@ import type {
   UnitCondition,
   RowOf,
 } from '@/types/showroom';
-import { customerCredit, type Derived } from '@/lib/showroom/derive';
+import { customerCredit, nextDocNumber, type Derived } from '@/lib/showroom/derive';
 import { allocateReceipt, previewPlan } from '@/lib/showroom/installments';
-import { dayOf, dayToIso, newId, nextNumber, normSerial, nowIso, round2, todayStr } from '@/lib/showroom/format';
+import { dayOf, dayToIso, newId, normSerial, nowIso, round2, todayStr } from '@/lib/showroom/format';
 import { permissionsFor } from '@/lib/showroom/permissions';
 import { claimCoverage, deliveredSaleOf, partCoverage } from '@/lib/showroom/warranty';
 import { WALK_IN_CUSTOMER_ID, walkInCustomer } from './defaults';
@@ -128,26 +128,23 @@ export function createActions(ctx: ActionCtx) {
   };
 
   const numbers = {
-    sale: () => nextNumber('S-', ctx.data().sales.map((s) => s.number)),
-    receipt: () => nextNumber('R-', ctx.data().payments.map((p) => p.receiptNo)),
-    voucher: () => nextNumber('PV-', ctx.data().payments.map((p) => p.receiptNo)),
-    reversal: () => nextNumber('RV-', ctx.data().payments.map((p) => p.receiptNo)),
-    tradeIn: () => nextNumber('TI-', ctx.data().payments.map((p) => p.receiptNo)),
-    credit: () => nextNumber('CA-', ctx.data().payments.map((p) => p.receiptNo)),
-    purchase: () => nextNumber('PI-', ctx.data().purchase_invoices.map((p) => p.number)),
-    purchaseReturn: () => nextNumber('PR-', ctx.data().purchase_returns.map((p) => p.number)),
-    expense: () => nextNumber('EX-', ctx.data().expenses.map((e) => e.number)),
-    warrantyClaim: () => nextNumber('WC-', ctx.data().warranty_claims.map((c) => c.number)),
+    // The highest number used so far is kept up to date as documents are saved: no list is searched.
+    sale: () => nextDocNumber(ctx.derived(), 'sales', 'S-'),
+    receipt: () => nextDocNumber(ctx.derived(), 'payments', 'R-'),
+    voucher: () => nextDocNumber(ctx.derived(), 'payments', 'PV-'),
+    reversal: () => nextDocNumber(ctx.derived(), 'payments', 'RV-'),
+    tradeIn: () => nextDocNumber(ctx.derived(), 'payments', 'TI-'),
+    credit: () => nextDocNumber(ctx.derived(), 'payments', 'CA-'),
+    purchase: () => nextDocNumber(ctx.derived(), 'purchase_invoices', 'PI-'),
+    purchaseReturn: () => nextDocNumber(ctx.derived(), 'purchase_returns', 'PR-'),
+    expense: () => nextDocNumber(ctx.derived(), 'expenses', 'EX-'),
+    warrantyClaim: () => nextDocNumber(ctx.derived(), 'warranty_claims', 'WC-'),
   };
 
-  /** Reserves numbers for several receipts made in one go (the list is not saved yet). */
-  const numberSeq = (prefix: string, existing: string[]) => {
-    const used = [...existing];
-    return () => {
-      const n = nextNumber(prefix, used);
-      used.push(n);
-      return n;
-    };
+  /** Reserves numbers for several documents made in one go (they are not saved yet). */
+  const numberSeq = (table: TableName, prefix: string) => {
+    let ahead = 0;
+    return () => nextDocNumber(ctx.derived(), table, prefix, ++ahead);
   };
 
   const findUnitByNumber = (value: string, exceptId?: string): ScooterUnit | undefined => {
@@ -1121,7 +1118,7 @@ export function createActions(ctx: ActionCtx) {
     // Receipts: trade-in, customer credit used, money now. The non-installment part of the sale is
     // paid first, so none of these touch the installments.
     const receipts: Payment[] = [];
-    const nextReceipt = numberSeq('R-', ctx.data().payments.map((p) => p.receiptNo));
+    const nextReceipt = numberSeq('payments', 'R-');
     let open = totals.total - (plan ? schedule.reduce((t, s) => t + s.amount, 0) : 0);
     const alloc = (amount: number): PaymentAllocation[] => {
       const x = round2(Math.max(0, Math.min(amount, open)));
@@ -1424,7 +1421,7 @@ export function createActions(ctx: ActionCtx) {
     const sale = input.saleId ? d.saleById.get(input.saleId) : undefined;
     if (input.saleId && !sale) fail('Sale not found.');
     if (sale && (sale.status === 'returned' || sale.status === 'cancelled')) fail('This sale is closed.');
-    const { allocations } = allocateReceipt({ amount, customerId: input.customerId, saleId: input.saleId, data: ctx.data(), derived: d });
+    const { allocations } = allocateReceipt({ amount, customerId: input.customerId, saleId: input.saleId, derived: d });
     const kind: PaymentKind = sale
       ? sale.status === 'booked'
         ? 'booking_token'

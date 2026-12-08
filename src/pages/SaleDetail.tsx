@@ -29,6 +29,7 @@ import { PAYMENT_METHOD_LABEL, PAYMENT_MODE_LABEL, SALE_STATUS_LABEL, revenueDat
 import { fmtDate, fmtDateTime, round2, rs } from '@/lib/showroom/format';
 import { fillTemplate, openWhatsApp } from '@/lib/showroom/messaging';
 import { cn } from '@/lib/utils';
+import { RecordActivity } from '@/components/showroom/RecordActivity';
 import type { Payment, PaymentKind, Registration, RegistrationStatus } from '@/types/showroom';
 
 const KIND_LABEL: Record<PaymentKind, string> = {
@@ -56,11 +57,7 @@ export default function SaleDetail() {
 
   const sale = derived.saleById.get(id);
   const payments = useMemo(() => (sale ? derived.paymentsBySale.get(sale.id) || [] : []), [derived, sale]);
-  const activity = useMemo(() => {
-    if (!sale) return [];
-    const ids = new Set([sale.id, ...payments.map((p) => p.id)]);
-    return data.audit_log.filter((a) => !a.isDeleted && ids.has(a.recordId)).sort((a, b) => b.at.localeCompare(a.at));
-  }, [data.audit_log, payments, sale]);
+  const activityIds = sale ? [sale.id, ...payments.map((p) => p.id)] : [];
 
   if (!sale) {
     return (
@@ -534,7 +531,8 @@ export default function SaleDetail() {
               <CardTitle className="text-sm">Activity</CardTitle>
             </CardHeader>
             <CardContent>
-              {activity.length === 0 ? (
+              <RecordActivity ids={activityIds} limit={30}>
+              {(activity) => activity.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No activity recorded.</p>
               ) : (
                 <ul className="space-y-2 text-xs">
@@ -548,6 +546,7 @@ export default function SaleDetail() {
                   ))}
                 </ul>
               )}
+              </RecordActivity>
               <p className="mt-3 text-xs text-muted-foreground">Revenue date: {fmtDate(revenueDate(sale))}</p>
             </CardContent>
           </Card>

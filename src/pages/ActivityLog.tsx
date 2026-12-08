@@ -1,15 +1,15 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useDeferredValue, useState } from 'react';
 import { ChevronDown, ChevronRight, History, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { useShowroom } from '@/contexts/useShowroom';
 import { EmptyState, Page, PageHeader } from '@/components/showroom/common';
 import { DateRangeFilter } from '@/components/showroom/expenses/DateRangeFilter';
-import { inRange, rangeFor, type DateRange } from '@/components/showroom/expenses/dateRange';
-import { dayOf, fmtDateTime } from '@/lib/showroom/format';
+import { rangeFor, type DateRange } from '@/components/showroom/expenses/dateRange';
+import { auditFacets, auditPage, useAudit } from '@/data/auditLog';
+import { fmtDateTime } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { AuditEntry } from '@/types/showroom';
 
@@ -98,8 +98,14 @@ function Details({ entry }: { entry: AuditEntry }) {
   );
 }
 
+const NO_FACETS = { users: [] as string[], entities: [] as string[], actions: [] as string[] };
+const NO_ROWS = { rows: [] as AuditEntry[], more: false };
+
+/**
+ * The log is read from this device's disk a page at a time (newest first), using indexes on time,
+ * user, record type and action, so it opens at once however many years of history there are.
+ */
 export default function ActivityLog() {
-  const { data } = useShowroom();
   const [q, setQ] = useState('');
   const [user, setUser] = useState(ALL);
   const [entity, setEntity] = useState(ALL);
@@ -108,20 +114,21 @@ export default function ActivityLog() {
   const [open, setOpen] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
 
-  const log = useMemo(() => [...data.audit_log].sort((a, b) => b.at.localeCompare(a.at)), [data.audit_log]);
-  const users = useMemo(() => [...new Set(log.map((e) => e.userName))].sort(), [log]);
-  const entities = useMemo(() => [...new Set(log.map((e) => e.entity))].sort(), [log]);
-  const actions = useMemo(() => [...new Set(log.map((e) => e.action))].sort(), [log]);
+  const { value: facets } = useAudit(auditFacets, 'facets', NO_FACETS);
+  const { users, entities, actions } = facets;
 
-  const rows = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    return log
-      .filter((e) => user === ALL || e.userName === user)
-      .filter((e) => entity === ALL || e.entity === entity)
-      .filter((e) => action === ALL || e.action === action)
-      .filter((e) => inRange(dayOf(e.at), range))
-      .filter((e) => !t || e.summary.toLowerCase().includes(t) || e.recordId.toLowerCase().includes(t) || e.userName.toLowerCase().includes(t));
-  }, [log, user, entity, action, range, q]);
+  // Typing is not held up by the search: it runs on the text a moment later.
+  const text = useDeferredValue(q.trim().toLowerCase());
+  const filter = {
+    user: user === ALL ? undefined : user,
+    entity: entity === ALL ? undefined : entity,
+    action: action === ALL ? undefined : action,
+    from: range.from || undefined,
+    to: range.to || undefined,
+    text: text || undefined,
+  };
+  const { value: page, loading } = useAudit(() => auditPage(filter, limit), JSON.stringify([filter, limit]), NO_ROWS);
+  const rows = page.rows;
 
   const select = (value: string, onChange: (v: string) => void, options: string[], allLabel: string, label = (s: string) => s) => (
     <Select value={value} onValueChange={(v) => { onChange(v); setLimit(PAGE); }}>
@@ -157,7 +164,11 @@ export default function ActivityLog() {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState icon={<History className="h-8 w-8" />} title="Nothing recorded for these filters" />
+        loading ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">Loading...</p>
+        ) : (
+          <EmptyState icon={<History className="h-8 w-8" />} title="Nothing recorded for these filters" />
+        )
       ) : (
         <>
           <div className="overflow-x-auto rounded-lg border bg-card">
@@ -173,7 +184,7 @@ export default function ActivityLog() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.slice(0, limit).map((e) => {
+                {rows.map((e) => {
                   const expanded = open === e.id;
                   return (
                     <Fragment key={e.id}>
@@ -205,10 +216,11 @@ export default function ActivityLog() {
           </div>
           <div className="mt-3 flex items-center justify-between text-sm text-muted-foreground">
             <span>
-              Showing {Math.min(limit, rows.length)} of {rows.length}
+              Showing {rows.length}
+              {page.more ? ' (newest first)' : ''}
             </span>
-            {rows.length > limit && (
-              <Button variant="outline" size="sm" onClick={() => setLimit((l) => l + PAGE)}>
+            {page.more && (
+              <Button variant="outline" size="sm" disabled={loading} onClick={() => setLimit((l) => l + PAGE)}>
                 Show more
               </Button>
             )}

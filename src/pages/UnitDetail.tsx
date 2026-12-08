@@ -15,7 +15,8 @@ import { UnitEditDialog } from '@/components/showroom/stock/UnitEditDialog';
 import { daysInStock } from '@/components/showroom/stock/stockUtils';
 import { PAYMENT_MODE_LABEL, unitStatusOf } from '@/lib/showroom/derive';
 import { addPeriods } from '@/lib/showroom/installments';
-import { dayOf, fmtDate, fmtDateTime, num, rs } from '@/lib/showroom/format';
+import { cmpText, dayOf, fmtDate, fmtDateTime, num, rs } from '@/lib/showroom/format';
+import { RecordActivity } from '@/components/showroom/RecordActivity';
 import { cn } from '@/lib/utils';
 import type { ReactNode } from 'react';
 
@@ -37,11 +38,8 @@ export default function UnitDetail() {
   const [editing, setEditing] = useState(false);
   const [stickers, setStickers] = useState(false);
 
-  const unit = data.units.find((u) => u.id === id);
-  const sales = useMemo(
-    () => data.sales.filter((s) => !s.isDeleted && s.lines.some((l) => l.kind === 'unit' && l.unitId === id)).sort((a, b) => a.date.localeCompare(b.date)),
-    [data.sales, id]
-  );
+  const unit = derived.unitById.get(id) || data.units.find((u) => u.id === id);
+  const sales = useMemo(() => (derived.salesByUnit.get(id) || []).slice().sort((a, b) => cmpText(a.date, b.date)), [derived, id]);
 
   if (!unit) {
     return (
@@ -55,7 +53,7 @@ export default function UnitDetail() {
   const status = unitStatusOf(unit, derived);
   const cost = derived.unitCost.get(unit.id) || { purchase: unit.purchaseCost, extra: unit.extraCost, linked: 0, total: unit.purchaseCost + unit.extraCost };
   const linkedExpenses = data.expenses.filter((e) => !e.isDeleted && e.unitId === unit.id);
-  const invoice = unit.purchaseInvoiceId ? data.purchase_invoices.find((p) => p.id === unit.purchaseInvoiceId) : undefined;
+  const invoice = unit.purchaseInvoiceId ? derived.purchaseById.get(unit.purchaseInvoiceId) || data.purchase_invoices.find((p) => p.id === unit.purchaseInvoiceId) : undefined;
   const supplier = unit.supplierId ? derived.supplierById.get(unit.supplierId) : undefined;
   const tradeIn = unit.tradeInId ? data.trade_ins.find((t) => t.id === unit.tradeInId) : undefined;
   const tradeInSale = tradeIn ? derived.saleById.get(tradeIn.saleId) : undefined;
@@ -70,10 +68,7 @@ export default function UnitDetail() {
   const branch = derived.branchById.get(unit.branchId);
   const claims = data.warranty_claims.filter((c) => !c.isDeleted && c.unitId === unit.id).sort((a, b) => b.date.localeCompare(a.date));
   const saleIds = new Set(sales.map((s) => s.id));
-  const activity = data.audit_log
-    .filter((a) => a.recordId === unit.id || saleIds.has(a.recordId) || (invoice && a.recordId === invoice.id))
-    .sort((a, b) => b.at.localeCompare(a.at))
-    .slice(0, 50);
+  const activityIds = [unit.id, ...sales.map((s) => s.id), invoice?.id];
 
   return (
     <Page>
@@ -453,7 +448,8 @@ export default function UnitDetail() {
         </Card>
       )}
 
-      {activity.length > 0 && (
+      <RecordActivity ids={activityIds} limit={50}>
+        {(activity) => activity.length > 0 && (
         <Card className="mt-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Activity</CardTitle>
@@ -469,7 +465,8 @@ export default function UnitDetail() {
             ))}
           </CardContent>
         </Card>
-      )}
+        )}
+      </RecordActivity>
 
       <UnitEditDialog unit={editing ? unit : null} onOpenChange={(o) => !o && setEditing(false)} />
       <QrStickerDialog units={[unit]} open={stickers} onOpenChange={setStickers} />

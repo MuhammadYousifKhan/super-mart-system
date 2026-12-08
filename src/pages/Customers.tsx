@@ -10,7 +10,7 @@ import { CustomerFormDialog } from '@/components/showroom/CustomerPicker';
 import { useShowroom } from '@/contexts/useShowroom';
 import { WALK_IN_CUSTOMER_ID } from '@/data/defaults';
 import { isDelivered } from '@/lib/showroom/derive';
-import { fmtDate, rs } from '@/lib/showroom/format';
+import { cmpName, fmtDate, rs } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import { useShowMore } from '@/components/showroom/showMore';
 
@@ -37,9 +37,10 @@ export default function Customers() {
       const prev = lastPay.get(p.partyId);
       if (!prev || p.date > prev) lastPay.set(p.partyId, p.date);
     }
+    // Only installments still to be paid can be overdue.
     const overdue = new Set<string>();
-    for (const i of data.installments) {
-      if (!i.isDeleted && derived.instFin.get(i.id)?.state === 'overdue') overdue.add(i.customerId);
+    for (const i of derived.openInstallments.values()) {
+      if (derived.instFin.get(i.id)?.state === 'overdue') overdue.add(i.customerId);
     }
     return data.customers
       .filter((c) => !c.isDeleted)
@@ -81,7 +82,7 @@ export default function Customers() {
           (digits.length >= 3 && (r.c.cnic || '').replace(/\D/g, '').includes(digits))
         );
       })
-      .sort((a, b) => (filter === 'owe' || filter === 'overdue' ? b.balance - a.balance : a.c.name.localeCompare(b.c.name)));
+      .sort((a, b) => (filter === 'owe' || filter === 'overdue' ? b.balance - a.balance : cmpName(a.c.name, b.c.name)));
   }, [rows, q, filter]);
 
   const { visible, more } = useShowMore(shown);

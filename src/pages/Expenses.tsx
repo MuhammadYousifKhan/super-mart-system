@@ -15,7 +15,7 @@ import { PRESET_LABEL, inRange, rangeFor, type DateRange } from '@/components/sh
 import { ExpenseFormDialog, PostRecurringDialog, RecurringFormDialog, UnitLink } from '@/components/showroom/expenses/ExpenseDialogs';
 import { ConfirmDialog } from '@/components/showroom/settings/ConfirmDialog';
 import { downloadCsv, printReport, type ReportColumn } from '@/lib/reportExport';
-import { fmtDate, fmtMonth, round2, rs, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDate, fmtMonth, round2, rs, todayStr } from '@/lib/showroom/format';
 import type { Expense, RecurringExpense } from '@/types/showroom';
 import { useShowMore } from '@/components/showroom/showMore';
 
@@ -52,8 +52,8 @@ export default function Expenses() {
         const unit = e.unitId ? derived.unitById.get(e.unitId) : undefined;
         return [e.number, e.category, e.note, e.userName, unit?.chassisNo, unit?.motorNo].some((v) => v?.toLowerCase().includes(t));
       })
-      .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)));
-  }, [all, range, category, account, branch, q, derived.unitById]);
+      .sort((a, b) => (a.date === b.date ? cmpText(b.createdAt, a.createdAt) : cmpText(b.date, a.date)));
+  }, [all, range, category, account, branch, q, derived]);
 
   const total = round2(rows.reduce((s, e) => s + e.amount, 0));
   const byCategory = useMemo(() => {

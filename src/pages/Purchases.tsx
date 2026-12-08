@@ -13,7 +13,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useShowroom } from '@/contexts/useShowroom';
 import { EmptyState, Field, NumberInput, Page, PageHeader, StatTile } from '@/components/showroom/common';
 import { UnitScanInput } from '@/components/showroom/UnitScanInput';
-import { fmtDate, rs, round2, todayStr } from '@/lib/showroom/format';
+import { cmpText, fmtDate, rs, round2, todayStr } from '@/lib/showroom/format';
 import { cn } from '@/lib/utils';
 import type { PurchaseReturnPartLine, ScooterUnit } from '@/types/showroom';
 import { useShowMore } from '@/components/showroom/showMore';
@@ -84,13 +84,13 @@ function InvoicesTab() {
           if (!t) return true;
           const sup = derived.supplierById.get(p.supplierId)?.name || '';
           const unitHit = p.lines.some((l) => (l.unitIds || []).some((id) => {
-            const u = data.units.find((x) => x.id === id);
+            const u = derived.unitById.get(id) || data.units.find((x) => x.id === id);
             return !!u && (u.chassisNo.toLowerCase().includes(t) || u.motorNo.toLowerCase().includes(t));
           }));
           return `${p.number} ${p.supplierInvoiceNo || ''} ${sup}`.toLowerCase().includes(t) || unitHit;
         })
-        .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number)),
-    [data.purchase_invoices, data.units, derived.supplierById, showCancelled, supplierId, from, to, t]
+        .sort((a, b) => cmpText(b.date, a.date) || cmpText(b.number, a.number)),
+    [data.purchase_invoices, data.units, derived, showCancelled, supplierId, from, to, t]
   );
 
   const posted = rows.filter((r) => r.status === 'posted');
@@ -260,7 +260,7 @@ function ReturnsTab() {
                   <TableCell>
                     <div className="flex flex-col gap-0.5">
                       {r.unitIds.map((id) => {
-                        const u = data.units.find((x) => x.id === id);
+                        const u = derived.unitById.get(id) || data.units.find((x) => x.id === id);
                         return (
                           <button key={id} type="button" className="text-left font-mono text-xs text-primary hover:underline" onClick={() => navigate(`/stock/units/${id}`)}>
                             {u?.chassisNo || id}

@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { useShowroom } from '@/contexts/useShowroom';
-import { withRunningBalance, type LedgerBook, type LedgerEntry } from '@/lib/showroom/derive';
+import { ledgerOf, withRunningBalance, type LedgerBook, type LedgerEntry } from '@/lib/showroom/derive';
 import { downloadXlsx } from '@/lib/showroom/excel';
 import { fmtDate, round2, rs, todayStr } from '@/lib/showroom/format';
 import { downloadCsv, printReport, type ReportColumn } from '@/lib/reportExport';
@@ -29,10 +29,7 @@ export function LedgerStatement({ book, ownerId, partyName }: { book: Exclude<Le
   const [to, setTo] = useState('');
 
   const rows = useMemo<StatementRow[]>(() => {
-    const all = withRunningBalance(
-      derived.ledger.filter((e) => e.book === book && e.ownerId === ownerId),
-      book
-    );
+    const all = withRunningBalance(ledgerOf(derived, book, ownerId), book);
     const before = from ? all.filter((e) => e.day < from) : [];
     const inRange = all.filter((e) => (!from || e.day >= from) && (!to || e.day <= to));
     const out: StatementRow[] = [];
@@ -52,10 +49,11 @@ export function LedgerStatement({ book, ownerId, partyName }: { book: Exclude<Le
         description: 'Balance brought forward',
         balance: opening,
         isOpening: true,
+        o: 0,
       });
     }
     return [...out, ...inRange];
-  }, [derived.ledger, book, ownerId, from, to]);
+  }, [derived, book, ownerId, from, to]);
 
   const closing = rows.length ? rows[rows.length - 1].balance : 0;
   const totalDebit = round2(rows.reduce((t, r) => t + r.debit, 0));

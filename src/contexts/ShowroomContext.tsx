@@ -13,10 +13,13 @@ import type {
   ShowroomSettings,
   TableName,
 } from '@/types/showroom';
-import { derive, type Derived } from '@/lib/showroom/derive';
+import type { Derived } from '@/lib/showroom/derive';
 import { lateFeesDue } from '@/lib/showroom/installments';
 import { newId, nowIso, todayStr } from '@/lib/showroom/format';
-import { SYNCED_TABLES } from '@/data/schema';
+import { SYNCED_TABLES, TABLE_BY_NAME } from '@/data/schema';
+import { applyRows, onDay, openStore, warmPositions, type Store } from '@/data/store';
+import { auditChanged } from '@/data/auditLog';
+import { blockSnapshot, journalRows, loadData, writeSnapshotIfDue } from '@/data/snapshot';
 import { localDb, getMeta, setMeta, type OutboxItem } from '@/data/localDb';
 import {
   CLOUD_ENABLED,
@@ -93,7 +96,9 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
   // Effects follow the signed-in person, not the profile object (which is re-read on token refresh).
   const userId = user?.id;
 
-  const dataRef = useRef<ShowroomData>(emptyData());
+  // The data and everything worked out from it, always in step with each other.
+  const storeRef = useRef<Store | null>(null);
+  if (!storeRef.current) storeRef.current = openStore(emptyData(), todayStr());
   const [version, setVersion] = useState(0);
   const [ready, setReady] = useState(false);
   const [today, setToday] = useState(todayStr());
@@ -110,16 +115,15 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
     neverSynced: false,
   });
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const data = useMemo(() => dataRef.current, [version]);
-  const derivedRef = useRef<{ data: ShowroomData; d: Derived } | null>(null);
-  const derived = useMemo(() => {
-    // An action that just saved has already worked these out (see fresh()): do not do it twice.
-    const cur = derivedRef.current;
-    const d = cur && cur.data === data && cur.d.today === today ? cur.d : derive(data, today);
-    derivedRef.current = { data, d };
-    return d;
-  }, [data, today]);
+  // Balances are brought up to date as rows are saved (see applyRows), not worked out here.
+  const store = useMemo(() => {
+    storeRef.current = onDay(storeRef.current!, todayStr());
+    return storeRef.current;
+    // `today` ticks over at midnight, which is when due dates have to be judged again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, today]);
+  const data = store.data;
+  const derived = store.derived;
 
   const settings = useMemo(() => withDefaults(data.settings.find((s) => s.id === 'store' && !s.isDeleted)), [data.settings]);
   const branches = useMemo(() => data.branches.filter((b) => !b.isDeleted && b.isActive), [data.branches]);
@@ -150,22 +154,18 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
-  /** Puts rows into memory (and the local database when `persist`). */
-  const mergeRows = useCallback((table: TableName, rows: Row[]) => {
-    if (!rows.length) return;
-    const prev = dataRef.current;
-    const list = (prev[table] as unknown as Row[]).slice();
-    const index = new Map(list.map((r, i) => [r.id, i]));
-    for (const r of rows) {
-      const i = index.get(r.id);
-      if (i === undefined) {
-        index.set(r.id, list.length);
-        list.push(r);
-      } else {
-        list[i] = r;
-      }
+  /**
+   * Puts rows into memory and brings the balances up to date for them. Tables kept on disk only
+   * (the activity log) are left out. Returns whether anything in memory changed.
+   */
+  const mergeRows = useCallback((changes: Iterable<[string, Row[]]>) => {
+    const inMemory: Array<[string, Row[]]> = [];
+    for (const [table, rows] of changes) {
+      if (rows.length && !TABLE_BY_NAME[table]?.diskOnly) inMemory.push([table, rows]);
     }
-    dataRef.current = { ...prev, [table]: list };
+    if (!inMemory.length) return false;
+    storeRef.current = applyRows(storeRef.current!, inMemory, todayStr());
+    return true;
   }, []);
 
   const pushTimer = useRef<number | null>(null);
@@ -185,19 +185,26 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
         if (!byTable.has(ch.table)) byTable.set(ch.table, []);
         byTable.get(ch.table)!.push(row);
       }
-      for (const [table, rows] of byTable) mergeRows(table, rows);
-      setVersion((v) => v + 1);
+      if (mergeRows(byTable)) setVersion((v) => v + 1);
 
       const tables = [...byTable.keys()].map((t) => localDb.table_(t));
-      await localDb.transaction('rw', [...tables, localDb.outbox], async () => {
-        for (const [table, rows] of byTable) await localDb.table_(table).bulkPut(rows);
-        if (CLOUD_ENABLED) {
-          const createdAt = nowIso();
-          await localDb.outbox.bulkAdd(
-            [...byTable].flatMap(([table, rows]) => rows.map((row) => ({ table, rowId: row.id, row, createdAt, attempts: 0 })))
-          );
-        }
-      });
+      try {
+        await localDb.transaction('rw', [...tables, localDb.outbox, localDb.journal], async () => {
+          for (const [table, rows] of byTable) await localDb.table_(table).bulkPut(rows);
+          await journalRows(byTable);
+          if (CLOUD_ENABLED) {
+            const createdAt = nowIso();
+            await localDb.outbox.bulkAdd(
+              [...byTable].flatMap(([table, rows]) => rows.map((row) => ({ table, rowId: row.id, row, createdAt, attempts: 0 })))
+            );
+          }
+        });
+      } catch (err) {
+        blockSnapshot();
+        throw err;
+      }
+      // Screens reading the activity log from disk read it again now that the entries are there.
+      if ([...byTable.keys()].some((t) => TABLE_BY_NAME[t]?.diskOnly)) auditChanged();
       if (CLOUD_ENABLED) {
         for (const [table, rows] of byTable) for (const r of rows) pendingKeys.current.add(`${table}:${r.id}`);
         setSync((s) => ({ ...s, pending: s.pending + changes.length }));
@@ -219,9 +226,18 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
     async (table: TableName, rows: Row[], deferRender = false) => {
       const fresh = rows.filter((r) => r.id && !pendingKeys.current.has(`${table}:${r.id}`));
       if (!fresh.length) return;
-      mergeRows(table, fresh);
-      if (!deferRender && !versionTimer.current) versionTimer.current = window.setTimeout(flushVersion, 250);
-      await localDb.table_(table).bulkPut(fresh);
+      const changed = mergeRows([[table, fresh]]);
+      if (changed && !deferRender && !versionTimer.current) versionTimer.current = window.setTimeout(flushVersion, 250);
+      try {
+        await localDb.transaction('rw', [localDb.table_(table), localDb.journal], async () => {
+          await localDb.table_(table).bulkPut(fresh);
+          await journalRows([[table, fresh]]);
+        });
+      } catch (err) {
+        blockSnapshot();
+        throw err;
+      }
+      if (TABLE_BY_NAME[table]?.diskOnly) auditChanged();
     },
     [mergeRows, flushVersion]
   );
@@ -230,8 +246,25 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
   // Loading and defaults
   // ------------------------------------------------------------------
 
+  /** Writes the quick-start copy in the background when one is due (see snapshot.ts). */
+  const unmounted = useRef(false);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
+  const saveQuickStart = useCallback(async () => {
+    const idle = () =>
+      new Promise<void>((res) => {
+        if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(() => res(), { timeout: 5000 });
+        else window.setTimeout(res, 50);
+      });
+    await writeSnapshotIfDue(() => storeRef.current!.data, idle, () => unmounted.current);
+  }, []);
+
   const ensureDefaults = useCallback(async () => {
-    const d = dataRef.current;
+    const d = storeRef.current!.data;
     const changes: Change[] = [];
     if (!d.branches.length) changes.push({ table: 'branches', row: defaultBranch() });
     if (!d.accounts.length) for (const a of defaultAccounts()) changes.push({ table: 'accounts', row: a });
@@ -241,15 +274,19 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const loaded = emptyData();
-      const tables = SYNCED_TABLES.map((t) => localDb.table_(t));
-      const results = await localDb.transaction('r', tables, () => Promise.all(tables.map((tb) => tb.toArray())));
-      SYNCED_TABLES.forEach((t, i) => {
-        (loaded as unknown as Record<string, Row[]>)[t] = results[i] as Row[];
-      });
+      // Quick-start copy plus the rows saved since; the tables row by row when there is none.
+      const loaded = await loadData();
       if (cancelled) return;
-      dataRef.current = loaded;
+      storeRef.current = openStore(loaded, todayStr());
       setVersion((v) => v + 1);
+      // Where each row sits is worked out while the app is idle, one table at a time, so the first save does not wait for it.
+      const idle = (fn: () => void) =>
+        typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(fn, { timeout: 2000 }) : window.setTimeout(fn, 50);
+      const warm = () => {
+        if (!cancelled && storeRef.current && warmPositions(storeRef.current)) idle(warm);
+        else if (!cancelled) void saveQuickStart();
+      };
+      idle(warm);
       await refreshOutboxCounts();
       if (!CLOUD_ENABLED) {
         await ensureDefaults();
@@ -266,7 +303,7 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [ensureDefaults, refreshOutboxCounts]);
+  }, [ensureDefaults, refreshOutboxCounts, saveQuickStart]);
 
   // Day changes at midnight: installments become due/overdue.
   useEffect(() => {
@@ -320,6 +357,8 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
         lastPull.current = Date.now();
         await setMeta('everSynced', true);
         await ensureDefaults();
+        // A large download (a new PC) is written into the quick-start copy for the next opening.
+        void saveQuickStart();
       }
       setSync((s) => ({ ...s, lastSyncedAt: nowIso(), neverSynced: false, lastError: s.failed ? s.lastError : undefined }));
     } catch (err) {
@@ -328,7 +367,7 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
       syncing.current = false;
       setSync((s) => ({ ...s, syncing: false }));
     }
-  }, [applyRemote, ensureDefaults, refreshOutboxCounts, flushVersion]);
+  }, [applyRemote, ensureDefaults, refreshOutboxCounts, flushVersion, saveQuickStart]);
   runSyncRef.current = runSync;
 
   const syncNow = useCallback(async () => {
@@ -391,16 +430,13 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
   // ------------------------------------------------------------------
 
   const fresh = useCallback(() => {
-    const cur = derivedRef.current;
-    if (cur && cur.data === dataRef.current) return { data: cur.data, derived: cur.d };
-    const d = derive(dataRef.current, todayStr());
-    derivedRef.current = { data: dataRef.current, d };
-    return { data: dataRef.current, derived: d };
+    storeRef.current = onDay(storeRef.current!, todayStr());
+    return storeRef.current;
   }, []);
 
   const actions = useMemo(() => {
     const ctx: ActionCtx = {
-      data: () => dataRef.current,
+      data: () => storeRef.current!.data,
       derived: () => fresh().derived,
       settings: () => settingsRef.current,
       actor: () => {
@@ -417,20 +453,19 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
   const chargingFees = useRef(false);
   useEffect(() => {
     if (!ready || chargingFees.current) return;
-    const due = lateFeesDue(data, derived, today);
+    const due = lateFeesDue(derived, today);
     if (!due.length) return;
     chargingFees.current = true;
-    const byId = new Map(data.installments.map((i) => [i.id, i]));
     const changes: Change[] = due
       .map((f) => {
-        const inst = byId.get(f.id);
+        const inst = derived.openInstallments.get(f.id);
         return inst ? { table: 'installments' as const, row: { ...inst, ...f, updatedAt: nowIso() } } : null;
       })
       .filter((c): c is Change<'installments'> => !!c);
     void commit(changes).finally(() => {
       chargingFees.current = false;
     });
-  }, [ready, data, derived, today, commit]);
+  }, [ready, derived, today, commit]);
 
   // ------------------------------------------------------------------
   // Attachments (photos, CNIC, documents)
@@ -492,8 +527,8 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
   // ------------------------------------------------------------------
 
   const exportBackup = useCallback(async () => {
-    const attachments = await localDb.table_('attachments').toArray();
-    return JSON.stringify({ app: 'scooter-showroom-pos', version: 1, exportedAt: nowIso(), data: { ...dataRef.current, attachments } });
+    const [attachments, audit_log] = await Promise.all([localDb.table_('attachments').toArray(), localDb.table_('audit_log').toArray()]);
+    return JSON.stringify({ app: 'scooter-showroom-pos', version: 1, exportedAt: nowIso(), data: { ...storeRef.current!.data, audit_log, attachments } });
   }, []);
 
   const restoreBackup = useCallback(
@@ -529,13 +564,14 @@ export function ShowroomProvider({ children }: { children: ReactNode }) {
     await localDb.transaction('rw', localDb.tables, async () => {
       for (const t of localDb.tables) await t.clear();
     });
-    dataRef.current = emptyData();
+    storeRef.current = openStore(emptyData(), todayStr());
+    auditChanged();
     setVersion((v) => v + 1);
     await ensureDefaults();
   }, [ensureDefaults]);
 
   const loadDemoData = useCallback(async () => {
-    await runDemo(actions, () => dataRef.current, () => fresh().derived);
+    await runDemo(actions, () => storeRef.current!.data, () => fresh().derived);
   }, [actions, fresh]);
 
   const failedChanges = useCallback(async () => (await localDb.outbox.toArray()).filter((i) => i.failed), []);
