@@ -5,10 +5,13 @@ import type {
   Customer,
   CustomerReminder,
   CustomerTransaction,
+  Expense,
+  ExpenseCategory,
   Order,
   OrderEditLog,
   OrderItem,
   Product,
+  Staff,
   StoreSettings,
   Supplier,
   SupplierPaymentSchedule,
@@ -37,6 +40,10 @@ export interface CloudSnapshot {
   suppliers: Supplier[] | null;
   supplierPurchases: SupplierPurchase[] | null;
   supplierPaymentSchedules: SupplierPaymentSchedule[] | null;
+  /** null when the table is missing (database not updated yet): keep the local copy. */
+  expenseCategories: ExpenseCategory[] | null;
+  staff: Staff[] | null;
+  expenses: Expense[] | null;
 }
 
 const PAGE_SIZE = 1000;
@@ -89,11 +96,13 @@ export const mapProduct = (p: any): Product => ({
   unitId: p.unit_id || 'unit-pcs',
   costPrice: p.cost_price,
   sellingPrice: p.selling_price,
-  stockQuantity: p.stock_quantity,
-  lowStockThreshold: p.low_stock_threshold,
+  // numeric columns can arrive as strings.
+  stockQuantity: Number(p.stock_quantity ?? 0),
+  lowStockThreshold: Number(p.low_stock_threshold ?? 0),
   expiryDate: p.expiry_date,
   barcode: p.barcode,
   barcodeEnabled: p.barcode_enabled ?? false,
+  soldLoose: p.sold_loose ?? false,
 });
 
 export const mapOrder = (o: any): Order => ({
@@ -125,10 +134,12 @@ export const mapOrderItem = (i: any): OrderItem => ({
   productId: i.product_id,
   productName: i.product_name,
   productSku: i.product_sku,
-  quantity: i.quantity,
+  quantity: Number(i.quantity),
   unitPriceAtSale: i.unit_price_at_sale,
   unitCostAtSale: i.unit_cost_at_sale ?? undefined,
   discountAmount: i.discount_amount,
+  unitName: i.unit_name ?? undefined,
+  isCustom: i.is_custom || undefined,
 });
 
 export const mapOrderEditLog = (l: any): OrderEditLog => ({
@@ -176,6 +187,7 @@ export const mapCustomerTransaction = (t: any): CustomerTransaction => ({
   totalCharged: t.total_charged || undefined,
   description: t.description,
   createdAt: t.created_at,
+  isAdjustment: t.is_adjustment || undefined,
 });
 
 export const mapCustomerReminder = (r: any): CustomerReminder => ({
@@ -224,6 +236,45 @@ export const mapSupplierPaymentSchedule = (s: any): SupplierPaymentSchedule => (
   lastPaidAt: s.last_paid_at,
 });
 
+export const mapExpenseCategory = (c: any): ExpenseCategory => ({
+  id: c.id,
+  name: c.name,
+  description: c.description ?? undefined,
+  isSystem: c.is_system || undefined,
+  createdAt: c.created_at,
+});
+
+export const mapStaff = (s: any): Staff => ({
+  id: s.id,
+  name: s.name,
+  phone: s.phone ?? undefined,
+  cnic: s.cnic ?? undefined,
+  designation: s.designation ?? undefined,
+  payType: s.pay_type === 'daily' ? 'daily' : 'monthly',
+  payRate: Number(s.pay_rate ?? 0),
+  joiningDate: s.joining_date ?? undefined,
+  isActive: s.is_active ?? true,
+  notes: s.notes ?? undefined,
+  createdAt: s.created_at,
+});
+
+export const mapExpense = (e: any): Expense => ({
+  id: e.id,
+  categoryId: e.category_id,
+  amount: Number(e.amount),
+  date: e.expense_date,
+  description: e.description ?? '',
+  paymentMethod: e.payment_method ?? undefined,
+  staffId: e.staff_id ?? undefined,
+  staffName: e.staff_name ?? undefined,
+  payKind: e.pay_kind ?? undefined,
+  salaryMonth: e.salary_month ?? undefined,
+  daysWorked: e.days_worked === null || e.days_worked === undefined ? undefined : Number(e.days_worked),
+  createdById: e.created_by_id ?? undefined,
+  createdByName: e.created_by_name ?? undefined,
+  createdAt: e.created_at,
+});
+
 export async function fetchCloudSnapshot(): Promise<CloudSnapshot> {
   const [
     categoriesData,
@@ -239,6 +290,9 @@ export async function fetchCloudSnapshot(): Promise<CloudSnapshot> {
     suppliersData,
     purchasesData,
     schedulesData,
+    expenseCategoriesData,
+    staffData,
+    expensesData,
   ] = await Promise.all([
     fetchAllRows('categories', false),
     fetchOptional('units', false),
@@ -253,6 +307,9 @@ export async function fetchCloudSnapshot(): Promise<CloudSnapshot> {
     fetchOptional('suppliers', true),
     fetchOptional('supplier_purchases', true),
     fetchOptional('supplier_payment_schedules', true),
+    fetchOptional('expense_categories', false),
+    fetchOptional('staff', false),
+    fetchOptional('expenses', true),
   ]);
 
   return {
@@ -269,5 +326,8 @@ export async function fetchCloudSnapshot(): Promise<CloudSnapshot> {
     suppliers: suppliersData?.map(mapSupplier) ?? null,
     supplierPurchases: purchasesData?.map(mapSupplierPurchase) ?? null,
     supplierPaymentSchedules: schedulesData?.map(mapSupplierPaymentSchedule) ?? null,
+    expenseCategories: expenseCategoriesData?.map(mapExpenseCategory) ?? null,
+    staff: staffData?.map(mapStaff) ?? null,
+    expenses: expensesData?.map(mapExpense) ?? null,
   };
 }

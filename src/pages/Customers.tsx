@@ -1,5 +1,16 @@
 import { todayLocal, toLocalISODate } from '@/lib/dates';
-import { applyCustomerLedger, customerPaymentCharges, parseAmount } from '@/lib/ledger';
+import {
+  adjustmentDirection,
+  adjustmentType,
+  applyCustomerLedger,
+  customerEntryKind,
+  customerPaymentCharges,
+  isCreditReversal,
+  parseAmount,
+} from '@/lib/ledger';
+import { SearchInput } from '@/components/common/SearchInput';
+import { matchesSearch } from '@/lib/search';
+import { cn } from '@/lib/utils';
 import { escapeHtml } from '@/lib/orderMath';
 import { useState } from 'react';
 import { useStore } from '@/contexts/useStore';
@@ -46,7 +57,6 @@ import {
 } from '@/components/ui/select';
 import {
   Plus,
-  Search,
   Edit,
   Trash2,
   User,
@@ -63,6 +73,7 @@ import {
   CalendarDays,
   Printer,
   Pencil,
+  Scale,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -76,6 +87,7 @@ export default function Customers() {
     deleteCustomer,
     getCustomerTransactions,
     addCustomerPayment,
+    addCustomerAdjustment,
     updateCustomerTransaction,
     deleteCustomerTransaction,
     addCustomerReminder,
@@ -127,8 +139,22 @@ export default function Customers() {
     description: '',
     paymentMethod: 'cash' as 'cash' | 'card',
     date: '',
+    direction: 'credit' as 'credit' | 'debit',
   });
   const [deletingTransaction, setDeletingTransaction] = useState<CustomerTransaction | null>(null);
+
+  // Balance adjustment (khata credit / debit typed in by hand)
+  const [showAdjustModal, setShowAdjustModal] = useState(false);
+  const [adjustForm, setAdjustForm] = useState({
+    direction: 'credit' as 'credit' | 'debit',
+    amount: '',
+    date: todayLocal(),
+    details: '',
+  });
+
+  // Searches inside the ledger dialog and the reminder lists
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [reminderSearch, setReminderSearch] = useState('');
 
   // Always derive the selected customer from the live customers state
   // so edits to transactions immediately reflect in the ledger modal & print
@@ -139,12 +165,28 @@ export default function Customers() {
   const formatRs = (amount: number) => `Rs. ${amount.toLocaleString()}`;
   const billNumber = (orderId: string) => orderId.slice(-8).toUpperCase();
 
-  const filteredCustomers = customers.filter(
-    (customer) =>
-      customer.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      customer.phone.includes(searchTerm) ||
-      (customer.nic && customer.nic.includes(searchTerm))
+  /** Manual adjustments inside a customer's "Total Credit" (+) and "Total Paid" (−), so a debit isn't mistaken for cash. */
+  const adjustmentTotals = (customerId: string) => {
+    let credit = 0;
+    let debit = 0;
+    for (const t of getCustomerTransactions(customerId)) {
+      if (!t.isAdjustment) continue;
+      if (t.type === 'credit') credit += t.amount;
+      else debit += t.amount;
+    }
+    return { credit: Math.round(credit * 100) / 100, debit: Math.round(debit * 100) / 100 };
+  };
+  const ledgerAdjustments = liveSelectedCustomer ? adjustmentTotals(liveSelectedCustomer.id) : null;
+
+  const filteredCustomers = customers.filter((customer) =>
+    matchesSearch(searchTerm, customer.name, customer.phone, customer.nic, customer.address)
   );
+
+  /** "Payment", "Credit sale", "Adjustment (credit)" ... plus the method for real payments. */
+  const entryLabel = (t: CustomerTransaction) => {
+    const kind = customerEntryKind(t);
+    return kind === 'Payment' && t.paymentMethod ? `Payment (${t.paymentMethod})` : kind;
+  };
 
   const resetForm = () => {
     setFormData({ name: '', phone: '', address: '', nic: '' });
@@ -255,6 +297,47 @@ export default function Customers() {
     setShowPaymentModal(true);
   };
 
+  const openAdjustModal = (customer: Customer) => {
+    setSelectedCustomer(customer);
+    setAdjustForm({ direction: 'credit', amount: '', date: todayLocal(), details: '' });
+    setShowAdjustModal(true);
+  };
+
+  const adjustAmount = parseAmount(adjustForm.amount);
+  const balanceAfterAdjust =
+    liveSelectedCustomer && adjustAmount !== null
+      ? applyCustomerLedger(liveSelectedCustomer, {
+          added: [{ type: adjustmentType(adjustForm.direction), amount: adjustAmount, description: adjustForm.details }],
+        }).balance
+      : null;
+
+  const handleAddAdjustment = () => {
+    if (!liveSelectedCustomer) return;
+    if (adjustAmount === null) {
+      toast.error('Enter an amount above 0 with at most 2 decimals');
+      return;
+    }
+    const details = adjustForm.details.trim();
+    if (!details) {
+      toast.error('Write the details: why is the balance being adjusted?');
+      return;
+    }
+    const saved = addCustomerAdjustment({
+      customerId: liveSelectedCustomer.id,
+      direction: adjustForm.direction,
+      amount: adjustAmount,
+      details,
+      date: adjustForm.date || undefined,
+    });
+    if (!saved) return;
+    toast.success(
+      adjustForm.direction === 'credit'
+        ? `Added ${formatRs(adjustAmount)} to ${liveSelectedCustomer.name}'s balance`
+        : `Took ${formatRs(adjustAmount)} off ${liveSelectedCustomer.name}'s balance`
+    );
+    setShowAdjustModal(false);
+  };
+
   const resetReminderForm = () => {
     setEditingReminderId(null);
     setReminderFrequency('weekly');
@@ -315,6 +398,7 @@ export default function Customers() {
       description: transaction.description,
       paymentMethod: transaction.paymentMethod === 'card' ? 'card' : 'cash',
       date: toLocalISODate(new Date(transaction.createdAt)),
+      direction: adjustmentDirection(transaction),
     });
   };
 
@@ -324,6 +408,24 @@ export default function Customers() {
   const editAmount = parseAmount(editTransactionForm.amount);
   const editCharges =
     editAmount !== null ? customerPaymentCharges(editAmount, editTransactionForm.paymentMethod, editFeeRate) : null;
+  // Balance once the edit is saved (entries typed in by hand only; bill entries follow the bill).
+  const balanceAfterEdit =
+    editingTransaction &&
+    !editingTransaction.orderId &&
+    editAmount !== null &&
+    liveSelectedCustomer &&
+    liveSelectedCustomer.id === editingTransaction.customerId
+      ? applyCustomerLedger(liveSelectedCustomer, {
+          removed: [editingTransaction],
+          added: [
+            {
+              type: editingTransaction.isAdjustment ? adjustmentType(editTransactionForm.direction) : editingTransaction.type,
+              amount: editAmount,
+              description: editTransactionForm.description,
+            },
+          ],
+        }).balance
+      : null;
 
   const handleEditTransaction = () => {
     if (!editingTransaction) return;
@@ -340,11 +442,19 @@ export default function Customers() {
         toast.error('Choose a date');
         return;
       }
+      if (editingTransaction.isAdjustment && !editTransactionForm.description.trim()) {
+        toast.error('An adjustment needs details');
+        return;
+      }
       saved = updateCustomerTransaction(editingTransaction.id, {
         amount: editAmount,
         description: editTransactionForm.description,
         date: editTransactionForm.date,
-        ...(editingTransaction.type === 'payment' ? { paymentMethod: editTransactionForm.paymentMethod } : {}),
+        ...(editingTransaction.isAdjustment
+          ? { direction: editTransactionForm.direction }
+          : editingTransaction.type === 'payment'
+            ? { paymentMethod: editTransactionForm.paymentMethod }
+            : {}),
       });
     }
     if (!saved) return;
@@ -385,6 +495,7 @@ export default function Customers() {
   };
 
   const handlePrintCustomerLedger = (customer: Customer) => {
+    const printAdjustments = adjustmentTotals(customer.id);
     const allTransactions = getCustomerTransactions(customer.id)
       .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
@@ -681,16 +792,27 @@ export default function Customers() {
                   minute: '2-digit',
                 });
                 const isCredit = transaction.type === 'credit';
+                const kind = customerEntryKind(transaction);
+                const label =
+                  kind === 'Adjustment (credit)'
+                    ? '▲ Adjustment (+)'
+                    : kind === 'Adjustment (debit)'
+                      ? '▼ Adjustment (-)'
+                      : kind === 'Credit reversal'
+                        ? '▼ Reversal'
+                        : isCredit
+                          ? '▲ Credit'
+                          : '▼ Payment';
                 return `
                   <div class="transaction-item">
                     <div class="txn-top-row">
-                      <span class="txn-type ${isCredit ? 'credit' : 'payment'}">${isCredit ? '▲ Credit' : '▼ Payment'}</span>
+                      <span class="txn-type ${isCredit ? 'credit' : 'payment'}">${label}</span>
                       <span class="txn-amount">${isCredit ? '+' : '-'} Rs. ${transaction.amount.toLocaleString()}</span>
                     </div>
                     <div class="txn-desc">${escapeHtml(transaction.description)}</div>
                     <div class="txn-meta">
                       <span>${date} ${time}</span>
-                      ${transaction.type === 'payment' && transaction.paymentMethod ? `<span>${transaction.paymentMethod.toUpperCase()}${transaction.paymentMethod === 'card' && transaction.cardFeeAmount ? ` | Fee: Rs. ${transaction.cardFeeAmount.toLocaleString()}` : ''}</span>` : ''}
+                      ${transaction.type === 'payment' && transaction.paymentMethod && !transaction.isAdjustment ? `<span>${transaction.paymentMethod.toUpperCase()}${transaction.paymentMethod === 'card' && transaction.cardFeeAmount ? ` | Fee: Rs. ${transaction.cardFeeAmount.toLocaleString()}` : ''}</span>` : ''}
                     </div>
                   </div>
                 `;
@@ -708,6 +830,10 @@ export default function Customers() {
                 <span>Total Paid:</span>
                 <span>Rs. ${customer.totalPaid.toLocaleString()}</span>
               </div>
+              ${printAdjustments.credit > 0 || printAdjustments.debit > 0 ? `<div class="summary-row" style="font-size:9px; color:#555;">
+                <span>Adjustments in these totals:</span>
+                <span>+ Rs. ${printAdjustments.credit.toLocaleString()} / - Rs. ${printAdjustments.debit.toLocaleString()}</span>
+              </div>` : ''}
               <div class="summary-row balance">
                 <span>Balance Due:</span>
                 <span>Rs. ${customer.balance.toLocaleString()}</span>
@@ -729,6 +855,20 @@ export default function Customers() {
   };
 
   const totalOutstanding = customers.reduce((sum, c) => sum + c.balance, 0);
+  // Money actually received: payments, not reversals of cancelled bills or balance adjustments.
+  const customerIds = new Set(customers.map((c) => c.id));
+  const totalRecovered = customerTransactions.reduce(
+    (sum, t) =>
+      t.type === 'payment' && !t.isAdjustment && !isCreditReversal(t) && customerIds.has(t.customerId) ? sum + t.amount : sum,
+    0
+  );
+  const shownDueReminders = (() => {
+    const due = getDueCustomerReminders();
+    return due.filter((r) => {
+      const c = customers.find((x) => x.id === r.customerId);
+      return matchesSearch(reminderSearch, c?.name, c?.phone, r.note, r.frequency, r.nextReminderDate);
+    });
+  })();
 
   // Filter for tabs
   const [activeTab, setActiveTab] = useState('all');
@@ -813,7 +953,7 @@ export default function Customers() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-              Rs. {customers.reduce((sum, c) => sum + c.totalPaid, 0).toLocaleString()}
+              Rs. {totalRecovered.toLocaleString()}
             </div>
           </CardContent>
         </Card>
@@ -839,9 +979,21 @@ export default function Customers() {
               Due Udhaar Reminders
             </CardTitle>
             <CardDescription>Send reminders and move to the next schedule.</CardDescription>
+            {dueReminders.length > 3 && (
+              <SearchInput
+                value={reminderSearch}
+                onChange={setReminderSearch}
+                placeholder="Search reminders (customer, phone, note)..."
+                className="max-w-sm pt-2"
+                resultCount={{ shown: shownDueReminders.length, total: dueReminders.length }}
+              />
+            )}
           </CardHeader>
           <CardContent className="space-y-2">
-            {dueReminders.map((reminder) => {
+            {shownDueReminders.length === 0 && (
+              <p className="text-sm text-muted-foreground">No reminder matches this search.</p>
+            )}
+            {shownDueReminders.map((reminder) => {
               const customer = customers.find((c) => c.id === reminder.customerId);
               return (
                 <div
@@ -890,15 +1042,12 @@ export default function Customers() {
         </CardHeader>
         <CardContent>
           {/* Search */}
-          <div className="mb-4 relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Search by name, phone, or NIC..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-10 bg-muted/30 border-border/50"
-            />
-          </div>
+          <SearchInput
+            placeholder="Search by name, phone, NIC or address..."
+            value={searchTerm}
+            onChange={setSearchTerm}
+            className="mb-4"
+          />
 
           {/* Customers Table */}
           <div className="rounded-lg border border-border/50 overflow-x-auto">
@@ -990,6 +1139,14 @@ export default function Customers() {
                               <DollarSign className="h-4 w-4 text-green-400" />
                             </Button>
                           )}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => openAdjustModal(customer)}
+                            title="Adjust Balance (credit or debit)"
+                          >
+                            <Scale className="h-4 w-4 text-amber-500" />
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -1213,7 +1370,13 @@ export default function Customers() {
       </AlertDialog>
 
       {/* Ledger Modal (Digi Khata) */}
-      <Dialog open={showLedgerModal} onOpenChange={setShowLedgerModal}>
+      <Dialog
+        open={showLedgerModal}
+        onOpenChange={(open) => {
+          setShowLedgerModal(open);
+          if (!open) setLedgerSearch('');
+        }}
+      >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1233,12 +1396,18 @@ export default function Customers() {
                   <p className="text-lg font-bold text-yellow-600 dark:text-yellow-400">
                     Rs. {liveSelectedCustomer.totalCredit.toLocaleString()}
                   </p>
+                  {ledgerAdjustments && ledgerAdjustments.credit > 0 && (
+                    <p className="text-[10px] text-muted-foreground">incl. {formatRs(ledgerAdjustments.credit)} adjustments</p>
+                  )}
                 </div>
                 <div className="p-3 rounded-lg bg-green-500/10 border border-green-500/20">
                   <p className="text-xs text-green-700 dark:text-green-300">Total Paid</p>
                   <p className="text-lg font-bold text-green-600 dark:text-green-400">
                     Rs. {liveSelectedCustomer.totalPaid.toLocaleString()}
                   </p>
+                  {ledgerAdjustments && ledgerAdjustments.debit > 0 && (
+                    <p className="text-[10px] text-muted-foreground">incl. {formatRs(ledgerAdjustments.debit)} debit adjustments (no cash)</p>
+                  )}
                 </div>
                 <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20">
                   <p className="text-xs text-red-700 dark:text-red-300">Balance Due</p>
@@ -1250,6 +1419,14 @@ export default function Customers() {
             )}
 
             {/* Transaction List */}
+            {selectedCustomer && getCustomerTransactions(selectedCustomer.id).length > 3 && (
+              <SearchInput
+                value={ledgerSearch}
+                onChange={setLedgerSearch}
+                placeholder="Search entries (details, bill no., amount, type)..."
+                className="mb-2"
+              />
+            )}
             <ScrollArea className="h-[300px] rounded-lg border border-border/50">
               {selectedCustomer && (
                 <div className="p-4 space-y-3">
@@ -1258,7 +1435,21 @@ export default function Customers() {
                       No transactions yet
                     </div>
                   ) : (
-                    getCustomerTransactions(selectedCustomer.id)
+                    (() => {
+                      const shown = getCustomerTransactions(selectedCustomer.id).filter((t) =>
+                        matchesSearch(
+                          ledgerSearch,
+                          t.description,
+                          entryLabel(t),
+                          t.amount,
+                          t.orderId ? billNumber(t.orderId) : '',
+                          formatDate(t.createdAt)
+                        )
+                      );
+                      if (shown.length === 0) {
+                        return <div className="text-center text-muted-foreground py-8">No entry matches this search</div>;
+                      }
+                      return shown
                       .sort(
                         (a, b) =>
                           new Date(b.createdAt).getTime() -
@@ -1284,7 +1475,21 @@ export default function Customers() {
                               )}
                             </div>
                             <div>
-                              <p className="text-sm font-medium">
+                              {/* A div, not a p: Badge renders a div, which a p can't hold. */}
+                              <div className="text-sm font-medium">
+                                {transaction.isAdjustment && (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      'mr-2 px-1.5 py-0 text-[10px] align-middle',
+                                      transaction.type === 'credit'
+                                        ? 'border-red-500/40 text-red-500'
+                                        : 'border-green-500/40 text-green-600'
+                                    )}
+                                  >
+                                    {transaction.type === 'credit' ? 'Adjustment +' : 'Adjustment −'}
+                                  </Badge>
+                                )}
                                 {transaction.description}
                                 {transaction.orderId && (
                                   <Badge
@@ -1295,11 +1500,11 @@ export default function Customers() {
                                     Bill #{billNumber(transaction.orderId)}
                                   </Badge>
                                 )}
-                              </p>
+                              </div>
                               <p className="text-xs text-muted-foreground">
                                 {formatDate(transaction.createdAt)}
                               </p>
-                              {transaction.type === 'payment' && transaction.paymentMethod && (
+                              {transaction.type === 'payment' && transaction.paymentMethod && !transaction.isAdjustment && (
                                 <p className="text-xs text-muted-foreground mt-1">
                                   Method: {transaction.paymentMethod.toUpperCase()}
                                   {transaction.paymentMethod === 'card' && transaction.cardFeeAmount
@@ -1346,7 +1551,8 @@ export default function Customers() {
                             </Button>
                           </div>
                         </div>
-                      ))
+                      ));
+                    })()
                   )}
                 </div>
               )}
@@ -1361,6 +1567,19 @@ export default function Customers() {
               <Printer className="h-4 w-4" />
               Print Ledger
             </Button>
+            {liveSelectedCustomer && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setShowLedgerModal(false);
+                  openAdjustModal(liveSelectedCustomer);
+                }}
+                className="gap-2"
+              >
+                <Scale className="h-4 w-4" />
+                Adjust Balance
+              </Button>
+            )}
             {liveSelectedCustomer && liveSelectedCustomer.balance > 0 && (
               <Button
                 onClick={() => {
@@ -1476,6 +1695,107 @@ export default function Customers() {
             <Button onClick={handleAddPayment} className="bg-green-600 hover:bg-green-700">
               Record Payment
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Adjust Balance Modal */}
+      <Dialog open={showAdjustModal} onOpenChange={setShowAdjustModal}>
+        <DialogContent className="bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Scale className="h-5 w-5" />
+              Adjust Balance
+            </DialogTitle>
+            <DialogDescription>
+              Correct {liveSelectedCustomer?.name}'s khata by hand: an old balance, a discount, a mistake. No money is recorded as received.
+              {liveSelectedCustomer && (
+                <span className="block mt-1 font-medium text-foreground">
+                  Current balance: {formatRs(liveSelectedCustomer.balance)}
+                </span>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant={adjustForm.direction === 'credit' ? 'default' : 'outline'}
+                className={cn('h-auto py-2 flex-col gap-0.5', adjustForm.direction === 'credit' && 'bg-red-600 hover:bg-red-700')}
+                onClick={() => setAdjustForm({ ...adjustForm, direction: 'credit' })}
+              >
+                <span className="flex items-center gap-1 font-semibold">
+                  <ArrowUpCircle className="h-4 w-4" /> Credit (+)
+                </span>
+                <span className="text-[11px] font-normal opacity-90">Customer owes more</span>
+              </Button>
+              <Button
+                type="button"
+                variant={adjustForm.direction === 'debit' ? 'default' : 'outline'}
+                className={cn('h-auto py-2 flex-col gap-0.5', adjustForm.direction === 'debit' && 'bg-green-600 hover:bg-green-700')}
+                onClick={() => setAdjustForm({ ...adjustForm, direction: 'debit' })}
+              >
+                <span className="flex items-center gap-1 font-semibold">
+                  <ArrowDownCircle className="h-4 w-4" /> Debit (−)
+                </span>
+                <span className="text-[11px] font-normal opacity-90">Customer owes less</span>
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="adjust-amount">Amount (Rs.) *</Label>
+                <Input
+                  id="adjust-amount"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={adjustForm.amount}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, amount: e.target.value })}
+                  placeholder="Enter amount"
+                  className="bg-muted/40 border-border/50"
+                  autoFocus
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="adjust-date">Date</Label>
+                <Input
+                  id="adjust-date"
+                  type="date"
+                  max={todayLocal()}
+                  value={adjustForm.date}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, date: e.target.value })}
+                  className="bg-muted/40 border-border/50"
+                />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="adjust-details">Details *</Label>
+              <Input
+                id="adjust-details"
+                value={adjustForm.details}
+                onChange={(e) => setAdjustForm({ ...adjustForm, details: e.target.value })}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddAdjustment()}
+                placeholder={
+                  adjustForm.direction === 'credit'
+                    ? 'e.g., Old khata balance from register'
+                    : 'e.g., Discount given, settled in goods'
+                }
+                className="bg-muted/40 border-border/50"
+              />
+            </div>
+            {balanceAfterAdjust !== null && liveSelectedCustomer && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-sm">
+                Balance {formatRs(liveSelectedCustomer.balance)} {adjustForm.direction === 'credit' ? '+' : '−'}{' '}
+                {formatRs(adjustAmount ?? 0)} = <span className="font-semibold">{formatRs(balanceAfterAdjust)}</span>
+                {balanceAfterAdjust < 0 && ' (customer in advance)'}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowAdjustModal(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleAddAdjustment}>Save Adjustment</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1663,7 +1983,9 @@ export default function Customers() {
             <DialogDescription>
               {editingTransaction?.orderId
                 ? 'Only the description can be changed here.'
-                : 'Update the amount, payment method, date or description'}
+                : editingTransaction?.isAdjustment
+                  ? 'Update the direction, amount, date or details of this adjustment'
+                  : 'Update the amount, payment method, date or description'}
             </DialogDescription>
           </DialogHeader>
           {editingTransaction && (
@@ -1697,8 +2019,30 @@ export default function Customers() {
                       />
                     </div>
                   </div>
+                  {editingTransaction.isAdjustment && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={editTransactionForm.direction === 'credit' ? 'default' : 'outline'}
+                        className={cn(editTransactionForm.direction === 'credit' && 'bg-red-600 hover:bg-red-700')}
+                        onClick={() => setEditTransactionForm({ ...editTransactionForm, direction: 'credit' })}
+                      >
+                        Credit (+) owes more
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={editTransactionForm.direction === 'debit' ? 'default' : 'outline'}
+                        className={cn(editTransactionForm.direction === 'debit' && 'bg-green-600 hover:bg-green-700')}
+                        onClick={() => setEditTransactionForm({ ...editTransactionForm, direction: 'debit' })}
+                      >
+                        Debit (−) owes less
+                      </Button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 gap-3">
-                    {editingTransaction.type === 'payment' && (
+                    {editingTransaction.type === 'payment' && !editingTransaction.isAdjustment && (
                       <div className="space-y-2">
                         <Label>Payment Method</Label>
                         <Select
@@ -1728,7 +2072,7 @@ export default function Customers() {
                       />
                     </div>
                   </div>
-                  {editingTransaction.type === 'payment' && editTransactionForm.paymentMethod === 'card' && editCharges && (
+                  {editingTransaction.type === 'payment' && !editingTransaction.isAdjustment && editTransactionForm.paymentMethod === 'card' && editCharges && (
                     <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-sm">
                       <p className="text-amber-600 font-medium">
                         Card charge ({editFeeRate}%): {formatRs(editCharges.cardFeeAmount ?? 0)}
@@ -1741,14 +2085,20 @@ export default function Customers() {
                 </>
               )}
               <div className="space-y-2">
-                <Label>Description</Label>
+                <Label>{editingTransaction.isAdjustment ? 'Details *' : 'Description'}</Label>
                 <Input
                   value={editTransactionForm.description}
                   onChange={(e) => setEditTransactionForm({ ...editTransactionForm, description: e.target.value })}
-                  placeholder="Payment description"
+                  placeholder={editingTransaction.isAdjustment ? 'Why the balance is adjusted' : 'Payment description'}
                   className="bg-muted/40 border-border/50"
                 />
               </div>
+              {balanceAfterEdit !== null && liveSelectedCustomer && balanceAfterEdit !== liveSelectedCustomer.balance && (
+                <p className="text-sm text-muted-foreground">
+                  Balance goes from <span className="font-medium text-foreground">{formatRs(liveSelectedCustomer.balance)}</span> to{' '}
+                  <span className="font-medium text-foreground">{formatRs(balanceAfterEdit)}</span>.
+                </p>
+              )}
             </div>
           )}
           <DialogFooter>
@@ -1769,7 +2119,13 @@ export default function Customers() {
               <div className="space-y-2">
                 {deletingTransaction && (
                   <p>
-                    Delete the {deletingTransaction.type === 'credit' ? 'credit entry' : 'payment'} of{' '}
+                    Delete the{' '}
+                    {deletingTransaction.isAdjustment
+                      ? 'balance adjustment'
+                      : deletingTransaction.type === 'credit'
+                        ? 'credit entry'
+                        : 'payment'}{' '}
+                    of{' '}
                     <span className="font-medium text-foreground">{formatRs(deletingTransaction.amount)}</span>
                     {deletingTransaction.description ? ` ("${deletingTransaction.description}")` : ''}?
                   </p>

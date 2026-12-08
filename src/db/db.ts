@@ -14,6 +14,9 @@ import {
   SupplierPurchase,
   SupplierPaymentSchedule,
   HeldCart,
+  ExpenseCategory,
+  Staff,
+  Expense,
 } from '@/types/pos';
 
 export class POSDatabase extends Dexie {
@@ -31,6 +34,9 @@ export class POSDatabase extends Dexie {
   supplierPaymentSchedules!: Table<SupplierPaymentSchedule, string>;
   settings!: Table<StoreSettings, string>;
   heldCarts!: Table<HeldCart, string>;
+  expenseCategories!: Table<ExpenseCategory, string>;
+  staff!: Table<Staff, string>;
+  expenses!: Table<Expense, string>;
 
   syncQueue!: Table<{
     id: string;
@@ -60,6 +66,13 @@ export class POSDatabase extends Dexie {
       settings: 'storeName',
       heldCarts: 'id',
       syncQueue: 'id, createdAt'
+    });
+
+    // Expenses, their categories, staff and salaries.
+    this.version(3).stores({
+      expenseCategories: 'id',
+      staff: 'id',
+      expenses: 'id, categoryId, staffId, date',
     });
   }
 }

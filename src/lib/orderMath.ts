@@ -1,4 +1,5 @@
 import type { Order, OrderItem } from '@/types/pos';
+import { lineGross, lineQtyLabel } from '@/lib/quantity';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -40,7 +41,7 @@ export function getOrderBreakdown(order: Order, items: OrderItem[]): OrderBreakd
   const taxable = round2(order.totalAmount - order.taxAmount - cardFee);
   const subtotal =
     items.length > 0
-      ? round2(items.reduce((sum, item) => sum + item.unitPriceAtSale * item.quantity, 0))
+      ? round2(items.reduce((sum, item) => sum + lineGross(item.unitPriceAtSale, item.quantity), 0))
       : order.subtotal;
   // An exchange's discount is legitimately negative when discounted goods come back, so it is
   // only kept at zero or above on a normal bill.
@@ -94,9 +95,9 @@ export interface ExchangeBreakdown {
 export function getExchangeBreakdown(order: Order, items: OrderItem[]): ExchangeBreakdown {
   const toLine = (item: OrderItem): ExchangeReceiptLine => {
     const quantity = Math.abs(item.quantity);
-    const gross = round2(item.unitPriceAtSale * quantity);
+    const gross = lineGross(item.unitPriceAtSale, quantity);
     // Line net as stored is negative for returned goods; flip it so both lists read as positive amounts.
-    const net = round2((item.quantity < 0 ? -1 : 1) * (item.unitPriceAtSale * item.quantity - item.discountAmount));
+    const net = round2((item.quantity < 0 ? -1 : 1) * (lineGross(item.unitPriceAtSale, item.quantity) - item.discountAmount));
     return { item, quantity, gross, discount: round2(gross - net), net };
   };
   const returned = items.filter((i) => i.quantity < 0).map(toLine);
@@ -142,11 +143,15 @@ export function exchangeShareLines(order: Order, items: OrderItem[], money: (amo
   const lines: string[] = [];
   if (ex.returned.length > 0) {
     lines.push('*Returned:*');
-    ex.returned.forEach((l) => lines.push(`${l.quantity}x ${l.item.productName} - -${money(l.net)}`));
+    ex.returned.forEach((l) =>
+      lines.push(`${lineQtyLabel({ quantity: l.quantity, unitName: l.item.unitName })} x ${l.item.productName} - -${money(l.net)}`)
+    );
   }
   if (ex.added.length > 0) {
     lines.push('*New items:*');
-    ex.added.forEach((l) => lines.push(`${l.quantity}x ${l.item.productName} - ${money(l.net)}`));
+    ex.added.forEach((l) =>
+      lines.push(`${lineQtyLabel({ quantity: l.quantity, unitName: l.item.unitName })} x ${l.item.productName} - ${money(l.net)}`)
+    );
   }
   lines.push('');
   lines.push(`Returned: -${money(ex.returnedNet)}`);
@@ -203,7 +208,7 @@ export function computeEditedOrderTotals(args: {
   let subtotal = 0;
   let itemDiscounts = 0;
   for (const item of newItems) {
-    const gross = item.unitPrice * item.quantity;
+    const gross = lineGross(item.unitPrice, item.quantity);
     const net = Math.max(0, gross - item.discountAmount);
     subtotal += net;
     itemDiscounts += gross - net;

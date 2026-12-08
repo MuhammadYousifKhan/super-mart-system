@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import { format, startOfMonth, endOfMonth, subMonths, startOfYear, subDays } from 'date-fns';
 import { AlertTriangle, FileBarChart } from 'lucide-react';
 import { useStore } from '@/contexts/useStore';
 import { Badge } from '@/components/ui/badge';
@@ -9,8 +8,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ReportTable, StatCard } from '@/components/reports/ReportTable';
 import { formatCell, formatMoney as money, type ReportColumn } from '@/lib/reportExport';
-import { parseLocalDate, toLocalISODate, todayLocal } from '@/lib/dates';
+import { todayLocal } from '@/lib/dates';
+import { fmtDay, presetRange, type Preset } from '@/lib/datePresets';
 import {
+  buildExpenseReport,
+  expensesInRange,
   buildCustomerLedger,
   buildCustomerOutstanding,
   buildCustomerPayments,
@@ -21,6 +23,7 @@ import {
   buildSupplierPayments,
   type CustomerPaymentRow,
   type DateRange,
+  type ExpenseGroupRow,
   type Ledger,
   type LedgerEntry,
   type OutstandingRow,
@@ -30,32 +33,9 @@ import {
   type StockRow,
   type SupplierPaymentRow,
 } from '@/lib/reports';
+import { PAY_KIND_LABELS, monthLabel, paymentMethodLabel } from '@/lib/expenses';
+import type { Expense } from '@/types/pos';
 
-type Preset = 'today' | 'yesterday' | 'last7' | 'thisMonth' | 'lastMonth' | 'thisYear' | 'custom';
-
-function presetRange(preset: Preset): DateRange {
-  const now = new Date();
-  const d = toLocalISODate;
-  switch (preset) {
-    case 'today':
-      return { from: d(now), to: d(now) };
-    case 'yesterday':
-      return { from: d(subDays(now, 1)), to: d(subDays(now, 1)) };
-    case 'last7':
-      return { from: d(subDays(now, 6)), to: d(now) };
-    case 'lastMonth': {
-      const m = subMonths(now, 1);
-      return { from: d(startOfMonth(m)), to: d(endOfMonth(m)) };
-    }
-    case 'thisYear':
-      return { from: d(startOfYear(now)), to: d(now) };
-    case 'thisMonth':
-    default:
-      return { from: d(startOfMonth(now)), to: d(now) };
-  }
-}
-
-const fmtDay = (day: string) => format(parseLocalDate(day), 'dd MMM yyyy');
 const sum = <T,>(rows: T[], f: (r: T) => number) => rows.reduce((s, r) => s + f(r), 0);
 
 const profitCell = (v: number) => (
@@ -63,8 +43,19 @@ const profitCell = (v: number) => (
 );
 
 export default function Reports() {
-  const { orders, orderItems, products, categories, customers, customerTransactions, suppliers, supplierPurchases } =
-    useStore();
+  const {
+    orders,
+    orderItems,
+    products,
+    categories,
+    customers,
+    customerTransactions,
+    suppliers,
+    supplierPurchases,
+    expenses,
+    expenseCategories,
+    staff,
+  } = useStore();
 
   const [preset, setPreset] = useState<Preset>('thisMonth');
   const [custom, setCustom] = useState<DateRange>(() => presetRange('thisMonth'));
@@ -98,7 +89,7 @@ export default function Reports() {
             <FileBarChart className="w-6 h-6 text-primary" />
             Reports
           </h1>
-          <p className="text-sm text-muted-foreground">Profit, customer credit (bakaya), suppliers and stock</p>
+          <p className="text-sm text-muted-foreground">Profit, expenses, customer credit (bakaya), suppliers and stock</p>
         </div>
 
         <div className="flex flex-wrap items-end gap-2">
@@ -159,6 +150,7 @@ export default function Reports() {
         <Tabs value={tab} onValueChange={setTab} className="space-y-4">
           <TabsList className="flex h-auto flex-wrap justify-start">
             <TabsTrigger value="sales">Sales &amp; Profit</TabsTrigger>
+            <TabsTrigger value="expenses">Expenses</TabsTrigger>
             <TabsTrigger value="outstanding">Customer Bakaya</TabsTrigger>
             <TabsTrigger value="customer-ledger">Customer Ledger</TabsTrigger>
             <TabsTrigger value="suppliers">Supplier Payables</TabsTrigger>
@@ -171,7 +163,13 @@ export default function Reports() {
               range={range}
               period={period}
               data={{ orders, orderItems, products, categories, customerTransactions }}
+              expensesTotal={expensesInRange(expenses, range)}
+              onOpenExpenses={() => setTab('expenses')}
             />
+          </TabsContent>
+
+          <TabsContent value="expenses">
+            <ExpensesTab range={range} period={period} data={{ expenses, categories: expenseCategories, staff }} />
           </TabsContent>
 
           <TabsContent value="outstanding">
@@ -240,10 +238,15 @@ function SalesProfitTab({
   range,
   period,
   data,
+  expensesTotal,
+  onOpenExpenses,
 }: {
   range: DateRange;
   period: string;
   data: Omit<Parameters<typeof buildSalesProfitReport>[0], 'range'>;
+  /** Shop expenses dated in the period (rent, bills, salaries ...). */
+  expensesTotal: number;
+  onOpenExpenses: () => void;
 }) {
   const [view, setView] = useState<SalesView>('day');
   const report = useMemo(() => buildSalesProfitReport({ range, ...data }), [range.from, range.to, data.orders, data.orderItems, data.products, data.categories, data.customerTransactions]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -276,10 +279,13 @@ function SalesProfitTab({
   const rows: ProfitRow[] =
     view === 'day' ? report.byDay : view === 'product' ? report.byProduct : view === 'category' ? report.byCategory : report.byCashier;
 
+  const netAfterExpenses = Math.round((report.profit - expensesTotal) * 100) / 100;
   const summary: [string, string][] = [
     ['Net sales', money(report.netSales)],
     ['Cost of goods', money(report.cost)],
     ['Gross profit', `${money(report.profit)} (${report.margin}%)`],
+    ['Expenses', money(expensesTotal)],
+    ['Net profit after expenses', money(netAfterExpenses)],
     ['Bills', String(report.orders)],
     // Returns are already inside the figures above; listed so the printout shows them.
     ...(report.exchanges > 0
@@ -325,6 +331,15 @@ function SalesProfitTab({
           value={money(report.profit)}
           hint={`${report.margin}% margin`}
           tone={report.profit < 0 ? 'bad' : 'good'}
+        />
+        <button type="button" className="text-left" onClick={onOpenExpenses} title="Open the Expenses report">
+          <StatCard label="Expenses" value={money(expensesTotal)} hint="Rent, bills, salaries ... (see Expenses tab)" />
+        </button>
+        <StatCard
+          label="Net profit after expenses"
+          value={money(netAfterExpenses)}
+          hint="Gross profit less expenses"
+          tone={netAfterExpenses < 0 ? 'bad' : 'good'}
         />
         <StatCard label="Discounts given" value={money(report.discounts)} hint={`Gross sales ${money(report.grossSales)}`} />
         <StatCard label="Tax collected" value={money(report.tax)} hint={report.cardFees > 0 ? `Card fees ${money(report.cardFees)}` : undefined} />
@@ -392,6 +407,128 @@ function SalesProfitTab({
           summary={summary}
           fileName={`${viewTitle[view].toLowerCase().replace(/[^a-z]+/g, '-')}_${range.from}_${range.to}`}
           toolbar={viewSelect}
+        />
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+type ExpenseView = 'category' | 'staff' | 'list';
+
+function ExpensesTab({
+  range,
+  period,
+  data,
+}: {
+  range: DateRange;
+  period: string;
+  data: Omit<Parameters<typeof buildExpenseReport>[0], 'range'>;
+}) {
+  const [view, setView] = useState<ExpenseView>('category');
+  const report = useMemo(() => buildExpenseReport({ range, ...data }), [range.from, range.to, data.expenses, data.categories, data.staff]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const categoryName = new Map(data.categories.map((c) => [c.id, c.name]));
+  const staffName = new Map(data.staff.map((s) => [s.id, s.name]));
+  const groupColumns = (header: string): ReportColumn<ExpenseGroupRow>[] => [
+    { header, value: (r) => r.label },
+    { header: 'Entries', value: (r) => r.count, format: 'number' },
+    { header: 'Amount', value: (r) => r.amount, format: 'money' },
+    { header: 'Share', value: (r) => r.share, format: 'percent' },
+  ];
+  const listColumns: ReportColumn<Expense>[] = [
+    { header: 'Date', value: (e) => e.date, format: 'date' },
+    { header: 'Category', value: (e) => categoryName.get(e.categoryId) || 'Deleted category' },
+    { header: 'Details', value: (e) => e.description },
+    {
+      header: 'Staff',
+      value: (e) =>
+        [
+          (e.staffId ? staffName.get(e.staffId) : undefined) ?? e.staffName,
+          e.payKind ? PAY_KIND_LABELS[e.payKind] : '',
+          e.salaryMonth ? monthLabel(e.salaryMonth) : '',
+        ]
+          .filter(Boolean)
+          .join(' - '),
+    },
+    { header: 'Paid by', value: (e) => paymentMethodLabel(e.paymentMethod) },
+    { header: 'Added by', value: (e) => e.createdByName || '' },
+    { header: 'Amount', value: (e) => e.amount, format: 'money' },
+  ];
+  const summary: [string, string][] = [
+    ['Total expenses', money(report.total)],
+    ['Staff pay', money(report.staffPay)],
+    ['Entries', String(report.count)],
+  ];
+
+  const viewSelect = (
+    <Select value={view} onValueChange={(v) => setView(v as ExpenseView)}>
+      <SelectTrigger className="h-9 w-44">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="category">By category</SelectItem>
+        <SelectItem value="staff">Staff pay by person</SelectItem>
+        <SelectItem value="list">Every expense</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard label="Total expenses" value={money(report.total)} hint={`${report.count} entries`} tone={report.total > 0 ? 'bad' : undefined} />
+        <StatCard label="Staff pay" value={money(report.staffPay)} hint="Salaries, wages, advances, bonuses" />
+        <StatCard label="Other expenses" value={money(Math.round((report.total - report.staffPay) * 100) / 100)} />
+        <StatCard
+          label="Biggest category"
+          value={report.byCategory[0] ? report.byCategory[0].label : '-'}
+          hint={report.byCategory[0] ? `${money(report.byCategory[0].amount)} (${report.byCategory[0].share}%)` : undefined}
+        />
+      </div>
+
+      {view === 'list' ? (
+        <ReportTable
+          title="Every expense"
+          subtitle={period}
+          description={`${period}. By the date each expense was paid.`}
+          columns={listColumns}
+          rows={report.list}
+          rowKey={(e) => e.id}
+          footer={['Total', '', `${report.count} entries`, '', '', '', report.total]}
+          summary={summary}
+          fileName={`expenses_${range.from}_${range.to}`}
+          toolbar={viewSelect}
+          emptyText="No expenses in this period"
+        />
+      ) : view === 'staff' ? (
+        <ReportTable
+          title="Staff pay by person"
+          subtitle={period}
+          description={`${period}. Salaries, daily wages, advances and bonuses paid in the period.`}
+          columns={groupColumns('Staff member')}
+          rows={report.byStaff}
+          rowKey={(r) => r.key}
+          footer={['Total', report.byStaff.reduce((s, r) => s + r.count, 0), report.staffPay, null]}
+          summary={summary}
+          fileName={`staff-pay_${range.from}_${range.to}`}
+          toolbar={viewSelect}
+          emptyText="No staff payments in this period"
+        />
+      ) : (
+        <ReportTable
+          title="Expenses by category"
+          subtitle={period}
+          description={`${period}. By the date each expense was paid.`}
+          columns={groupColumns('Category')}
+          rows={report.byCategory}
+          rowKey={(r) => r.key}
+          footer={['Total', report.count, report.total, 100]}
+          summary={summary}
+          fileName={`expenses-by-category_${range.from}_${range.to}`}
+          toolbar={viewSelect}
+          emptyText="No expenses in this period"
         />
       )}
     </div>

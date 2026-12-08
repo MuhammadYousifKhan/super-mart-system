@@ -30,6 +30,8 @@ import {
 import { toast } from 'sonner';
 import { Edit, Plus, Trash2 } from 'lucide-react';
 import { Unit } from '@/types/pos';
+import { SearchInput } from '@/components/common/SearchInput';
+import { matchesSearch } from '@/lib/search';
 
 interface UnitsModalProps {
   open: boolean;
@@ -42,6 +44,8 @@ export function UnitsModal({ open, onOpenChange }: UnitsModalProps) {
   const [editingUnit, setEditingUnit] = useState<Unit | null>(null);
   const [deleteUnitId, setDeleteUnitId] = useState<string | null>(null);
   const [replacementUnitId, setReplacementUnitId] = useState('');
+  const [search, setSearch] = useState('');
+  const shownUnits = units.filter((u) => matchesSearch(search, u.name, u.description));
 
   const unitName = (id: string) => units.find((u) => u.id === id)?.name || 'this unit';
   const productCount = (id: string) => products.filter((p) => p.unitId === id).length;
@@ -160,13 +164,24 @@ export function UnitsModal({ open, onOpenChange }: UnitsModalProps) {
             {/* Units List */}
             <div>
               <h3 className="font-medium mb-3">Existing Units</h3>
+              {units.length > 5 && (
+                <SearchInput
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="Search units..."
+                  className="mb-2"
+                  resultCount={{ shown: shownUnits.length, total: units.length }}
+                />
+              )}
               <div className="space-y-2 max-h-96 overflow-y-auto">
                 {units.length === 0 ? (
                   <p className="text-sm text-muted-foreground text-center py-4">
                     No units added yet
                   </p>
+                ) : shownUnits.length === 0 ? (
+                  <p className="text-sm text-muted-foreground text-center py-4">No unit matches this search.</p>
                 ) : (
-                  units.map((unit) => (
+                  shownUnits.map((unit) => (
                     <div
                       key={unit.id}
                       className={`flex items-center justify-between p-2 border rounded bg-slate-50 dark:bg-slate-800 ${

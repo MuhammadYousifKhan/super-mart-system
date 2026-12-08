@@ -2,6 +2,11 @@ import { format } from 'date-fns';
 import type { Order, OrderItem } from '@/types/pos';
 import { getExchangeBreakdown, getOrderBreakdown } from '@/lib/orderMath';
 import { billNumber } from '@/lib/exchange';
+import { lineGross, lineQtyLabel, linePriceLabel } from '@/lib/quantity';
+
+/** "   500 g x 150.00/kg" for loose lines, "   2 x 150.00" otherwise. */
+const qtyTimesPrice = (quantity: number, item: Pick<OrderItem, 'unitPriceAtSale' | 'unitName'>) =>
+  `   ${lineQtyLabel({ quantity, unitName: item.unitName })} x ${linePriceLabel(item, formatMoney)}`;
 
 export type PaperColumns = 32 | 42 | 48;
 
@@ -44,8 +49,11 @@ export function toPrinterAscii(value: string): string {
   return out;
 }
 
+/** "PKR 1,250", or "PKR 37.50" when there are paisa (loose goods sold by weight or by amount). */
 export function formatMoney(amount: number): string {
-  return `PKR ${amount.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  const rounded = Math.round(amount * 100) / 100;
+  const decimals = Number.isInteger(rounded) ? 0 : 2;
+  return `PKR ${rounded.toLocaleString('en-PK', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 }
 
 /** Word-wraps to `width`, splitting words that are longer than a whole line. */
@@ -216,8 +224,8 @@ function printSaleBody(b: EscPosBuilder, order: Order, items: OrderItem[], break
   b.bold(true).line('ITEMS').bold(false).rule('-');
   items.forEach((item, i) => {
     b.bold(true).wrapped(`${i + 1}. ${item.productName}`).bold(false);
-    const lineTotal = item.unitPriceAtSale * item.quantity;
-    b.row(`   ${item.quantity} x ${formatMoney(item.unitPriceAtSale)}`, formatMoney(lineTotal));
+    const lineTotal = lineGross(item.unitPriceAtSale, item.quantity);
+    b.row(qtyTimesPrice(item.quantity, item), formatMoney(lineTotal));
     if (item.discountAmount > 0) b.row('   Item discount', `-${formatMoney(item.discountAmount)}`);
   });
   b.rule('-');
@@ -264,7 +272,7 @@ function printExchangeBody(b: EscPosBuilder, order: Order, items: OrderItem[]) {
     b.bold(true).line('RETURNED').bold(false).rule('-');
     ex.returned.forEach((l, i) => {
       b.bold(true).wrapped(`${i + 1}. ${l.item.productName}`).bold(false);
-      b.row(`   ${l.quantity} x ${formatMoney(l.item.unitPriceAtSale)}`, `-${formatMoney(l.gross)}`);
+      b.row(qtyTimesPrice(l.quantity, l.item), `-${formatMoney(l.gross)}`);
       // The discount they had on these goods isn't refunded.
       if (l.discount > 0.005) b.row('   Less discount', `+${formatMoney(l.discount)}`);
     });
@@ -275,7 +283,7 @@ function printExchangeBody(b: EscPosBuilder, order: Order, items: OrderItem[]) {
     b.bold(true).line('NEW ITEMS').bold(false).rule('-');
     ex.added.forEach((l, i) => {
       b.bold(true).wrapped(`${i + 1}. ${l.item.productName}`).bold(false);
-      b.row(`   ${l.quantity} x ${formatMoney(l.item.unitPriceAtSale)}`, formatMoney(l.gross));
+      b.row(qtyTimesPrice(l.quantity, l.item), formatMoney(l.gross));
       if (l.discount > 0.005) b.row('   Item discount', `-${formatMoney(l.discount)}`);
     });
     b.rule('-');

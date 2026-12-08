@@ -13,6 +13,8 @@ import {
 import { toast } from 'sonner';
 import { formatPKR } from '@/pages/Analytics';
 import { Plus, Trash2 } from 'lucide-react';
+import { SearchableSelect } from '@/components/common/SearchableSelect';
+import { formatQty, isValidQty, lineGross, round2, roundQty } from '@/lib/quantity';
 
 interface ReceiveSupplierStockModalProps {
   open: boolean;
@@ -23,7 +25,19 @@ export function ReceiveSupplierStockModal({
   open,
   onOpenChange,
 }: ReceiveSupplierStockModalProps) {
-  const { products, suppliers, receiveSupplierStockBatch } = useStore();
+  const { products, units, suppliers, receiveSupplierStockBatch } = useStore();
+  const unitOf = (unitId: string) => units.find((u) => u.id === unitId);
+  const productOptions = useMemo(
+    () =>
+      products.map((p) => ({
+        value: p.id,
+        label: `${p.sku} - ${p.name}`,
+        hint: p.soldLoose ? `Loose, per ${unitOf(p.unitId)?.name || 'unit'}` : undefined,
+        keywords: p.barcode,
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [products, units]
+  );
 
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [scanInput, setScanInput] = useState('');
@@ -42,7 +56,8 @@ export function ReceiveSupplierStockModal({
     const qty = Number(item.quantity || 0);
     const unitCost = Number(item.unitCost || 0);
     if (!Number.isFinite(qty) || !Number.isFinite(unitCost)) return total;
-    return total + qty * unitCost;
+    // Rounded per line to the paisa, the same way the purchase is saved.
+    return round2(total + lineGross(unitCost, qty));
   }, 0);
 
   const parsedPaid = Number(paidAmount || 0);
@@ -152,12 +167,17 @@ export function ReceiveSupplierStockModal({
         return;
       }
 
-      const qty = Number(item.quantity || 0);
+      const qty = roundQty(Number(item.quantity || 0));
       const unitCost =
         item.unitCost.trim() === '' ? product.costPrice : Number(item.unitCost || 0);
 
-      if (!Number.isInteger(qty) || qty <= 0) {
-        toast.error('Each row must have a whole-number quantity of at least 1');
+      // Loose goods arrive in any amount (25.5 kg); packed goods in whole units.
+      if (!isValidQty(qty, !!product.soldLoose)) {
+        toast.error(
+          product.soldLoose
+            ? `Enter a quantity above 0 for ${product.name}`
+            : `${product.name}: quantity must be a whole number of at least 1`
+        );
         return;
       }
 
@@ -242,21 +262,15 @@ export function ReceiveSupplierStockModal({
 
           <div className="space-y-2">
             <Label htmlFor="supplier-stock-supplier">Supplier</Label>
-            <select
+            <SearchableSelect
               id="supplier-stock-supplier"
-              aria-label="Supplier"
-              title="Supplier"
               value={selectedSupplierId}
-              onChange={(e) => setSelectedSupplierId(e.target.value)}
-              className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="">Select supplier</option>
-              {suppliers.map((supplier) => (
-                <option key={supplier.id} value={supplier.id}>
-                  {supplier.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedSupplierId}
+              placeholder="Select supplier"
+              searchPlaceholder="Supplier name or phone..."
+              emptyText="No supplier found"
+              options={suppliers.map((s) => ({ value: s.id, label: s.name, hint: s.phone || undefined }))}
+            />
           </div>
 
           <div className="space-y-2">
@@ -274,32 +288,36 @@ export function ReceiveSupplierStockModal({
                   No items added yet. Scan SKU/barcode or add a row manually.
                 </p>
               ) : (
-                items.map((item, index) => (
+                items.map((item, index) => {
+                  const rowProduct = products.find((p) => p.id === item.productId);
+                  const loose = !!rowProduct?.soldLoose;
+                  const rowUnit = rowProduct ? unitOf(rowProduct.unitId) : undefined;
+                  const typedQty = Number(item.quantity || 0);
+                  return (
                   <div key={`${item.productId}-${index}`} className="grid grid-cols-12 gap-2 items-end border rounded-md p-2">
                     <div className="col-span-4 space-y-1">
                       <Label className="text-xs">Product</Label>
-                      <select
+                      <SearchableSelect
                         value={item.productId}
-                        onChange={(e) => updateItem(index, 'productId', e.target.value)}
-                        className="w-full h-9 rounded-md border border-input bg-background px-2 text-sm"
-                        aria-label={`Product row ${index + 1}`}
-                        title={`Product row ${index + 1}`}
-                      >
-                        <option value="">Select product</option>
-                        {products.map((product) => (
-                          <option key={product.id} value={product.id}>
-                            {product.sku} - {product.name}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(v) => updateItem(index, 'productId', v)}
+                        placeholder="Select product"
+                        searchPlaceholder="Name, SKU or barcode..."
+                        emptyText="No product found"
+                        className="h-9"
+                        options={productOptions}
+                      />
                     </div>
                     <div className="col-span-2 space-y-1">
-                      <Label className="text-xs">Qty</Label>
+                      <Label className="text-xs" title={loose && rowUnit ? `In ${rowUnit.name}` : undefined}>
+                        Qty{loose && rowUnit ? ` (${rowUnit.name})` : ''}
+                      </Label>
                       <Input
                         type="number"
-                        min="1"
+                        min={loose ? 0 : 1}
+                        step={loose ? 'any' : 1}
                         value={item.quantity}
                         onChange={(e) => updateItem(index, 'quantity', e.target.value)}
+                        title={loose && typedQty > 0 ? formatQty(typedQty, rowUnit) : undefined}
                       />
                     </div>
                     <div className="col-span-2 space-y-1">
@@ -326,7 +344,8 @@ export function ReceiveSupplierStockModal({
                       </Button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

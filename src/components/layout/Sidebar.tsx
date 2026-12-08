@@ -22,6 +22,7 @@ import {
   RefreshCw,
   AlertTriangle,
   FileBarChart,
+  Wallet,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useTheme } from '@/contexts/ThemeContext';
@@ -33,6 +34,7 @@ const adminNavItems = [
   { path: '/inventory', icon: Package, label: 'Inventory' },
   { path: '/customers', icon: Users, label: 'Customers' },
   { path: '/suppliers', icon: Truck, label: 'Suppliers' },
+  { path: '/expenses', icon: Wallet, label: 'Expenses' },
   { path: '/analytics', icon: BarChart3, label: 'Analytics' },
   { path: '/reports', icon: FileBarChart, label: 'Reports' },
   { path: '/settings', icon: Settings, label: 'Settings' },
@@ -43,6 +45,7 @@ const cashierNavItems = [
   { path: '/inventory', icon: Package, label: 'Inventory' },
   { path: '/customers', icon: Users, label: 'Customers' },
   { path: '/suppliers', icon: Truck, label: 'Suppliers' },
+  { path: '/expenses', icon: Wallet, label: 'Expenses' },
 ];
 
 export function Sidebar() {

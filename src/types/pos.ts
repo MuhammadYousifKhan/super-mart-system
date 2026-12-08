@@ -33,6 +33,11 @@ export interface Product {
   expiryDate?: string; // ISO date string (YYYY-MM-DD)
   barcode?: string; // Optional barcode/EAN
   barcodeEnabled: boolean; // Whether barcode scanning is enabled for this product
+  /**
+   * Sold loose: the customer can buy any amount, by weight (half a kilo, 250 g) or by rupees
+   * ("Rs 100 of sugar"). Stock and sale quantities of such a product can have decimals.
+   */
+  soldLoose?: boolean;
 }
 
 // Customer / Digi Khata
@@ -60,6 +65,11 @@ export interface CustomerTransaction {
   totalCharged?: number;
   description: string;
   createdAt: string;
+  /**
+   * Typed in by hand on the customer's khata rather than coming from a bill or a payment: a
+   * credit (type 'credit', the customer owes more) or a debit (type 'payment', owes less).
+   */
+  isAdjustment?: boolean;
 }
 
 export type ReminderFrequency = 'daily' | 'weekly' | 'monthly';
@@ -157,6 +167,10 @@ export interface OrderItem {
   /** Product cost price when the sale was made. Missing on sales recorded before this was tracked. */
   unitCostAtSale?: number;
   discountAmount: number;
+  /** Unit of a loose product's line (e.g. "Kilograms"), so the bill reads "500 g" later. */
+  unitName?: string;
+  /** Something not in the product list, typed in at the till. No product, no stock. */
+  isCustom?: boolean;
 }
 
 export interface StoreSettings {
@@ -178,10 +192,13 @@ export interface UserCredentials {
 }
 
 export interface CartItem {
+  /** For an item not in the system (isCustom) a stand-in product that exists only in the cart. */
   product: Product;
   quantity: number;
   discountAmount: number;
   discountType: 'fixed' | 'percentage';
+  /** An item not in the product list: its description is product.name, its price product.sellingPrice. */
+  isCustom?: boolean;
 }
 
 export interface HeldCart {
@@ -203,3 +220,60 @@ export interface OrderEditLog {
   previousItems: OrderItem[];
 }
 
+// ------------------------------------------------------------------
+// Expenses, staff and salaries
+// ------------------------------------------------------------------
+
+export interface ExpenseCategory {
+  id: string;
+  name: string;
+  description?: string;
+  /** Salaries & Wages and Other: can be renamed, never deleted. */
+  isSystem?: boolean;
+  createdAt: string;
+}
+
+export type StaffPayType = 'monthly' | 'daily';
+
+export interface Staff {
+  id: string;
+  name: string;
+  phone?: string;
+  cnic?: string;
+  designation?: string;
+  payType: StaffPayType;
+  /** Monthly salary, or the wage for one day. */
+  payRate: number;
+  /** YYYY-MM-DD */
+  joiningDate?: string;
+  isActive: boolean;
+  notes?: string;
+  createdAt: string;
+}
+
+export type ExpensePaymentMethod = 'cash' | 'bank' | 'jazzcash' | 'easypaisa';
+
+/** salary/advance/bonus for monthly staff; wage for daily-wage staff. */
+export type StaffPayKind = 'salary' | 'advance' | 'bonus' | 'wage';
+
+export interface Expense {
+  id: string;
+  categoryId: string;
+  amount: number;
+  /** YYYY-MM-DD */
+  date: string;
+  description: string;
+  paymentMethod?: ExpensePaymentMethod;
+  /** Set on staff payments. */
+  staffId?: string;
+  /** The staff member's name when paid (kept if they are deleted later). */
+  staffName?: string;
+  payKind?: StaffPayKind;
+  /** The month a salary/advance/bonus is for, YYYY-MM. */
+  salaryMonth?: string;
+  /** Days paid for, on a daily wage. */
+  daysWorked?: number;
+  createdById?: string;
+  createdByName?: string;
+  createdAt: string;
+}

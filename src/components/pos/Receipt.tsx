@@ -10,6 +10,7 @@ import {
   type ExchangeReceiptLine,
 } from '@/lib/orderMath';
 import { billNumber } from '@/lib/exchange';
+import { lineGross, lineQtyLabel, linePriceLabel } from '@/lib/quantity';
 import { Button } from '@/components/ui/button';
 import { Printer, Share2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -20,6 +21,10 @@ import {
 } from '@/lib/thermalPrinter';
 
 type ReceiptSettings = { storeName: string; address: string; phone: string; taxRate: number; receiptFooterMessage: string };
+
+/** Second line under an item name: SKU (or "Not in system") and the price, "PKR 150/kg" for loose lines. */
+const itemDetailHtml = (item: OrderItemType) =>
+  `${item.isCustom ? 'Not in system' : esc(item.productSku)} · ${esc(linePriceLabel(item, formatPKR))}${item.unitName ? '' : ' ea'}`;
 
 // Standalone print function that can be called from anywhere.
 // In the desktop app with a thermal printer chosen in Settings, the receipt goes straight to that
@@ -376,10 +381,10 @@ function printHtmlReceipt(order: Order, items: OrderItemType[], settings: Receip
                 <td>${index + 1}</td>
                 <td>
                   <div class="item-name">${esc(item.productName)}</div>
-                  <div class="item-sku">${esc(item.productSku)} · ${formatPKR(item.unitPriceAtSale)} ea</div>
+                  <div class="item-sku">${itemDetailHtml(item)}</div>
                 </td>
-                <td>${item.quantity}</td>
-                <td>${formatPKR(item.unitPriceAtSale * item.quantity)}</td>
+                <td>${esc(lineQtyLabel(item))}</td>
+                <td>${formatPKR(lineGross(item.unitPriceAtSale, item.quantity))}</td>
               </tr>
             `).join('')}
           </tbody>
@@ -494,9 +499,9 @@ function exchangeItemsHtml(title: string, lines: ExchangeReceiptLine[], returned
                 <td>${index + 1}</td>
                 <td>
                   <div class="item-name">${esc(l.item.productName)}</div>
-                  <div class="item-sku">${esc(l.item.productSku)} · ${formatPKR(l.item.unitPriceAtSale)} ea${l.discount > 0.005 ? ` · less discount ${formatPKR(l.discount)}` : ''}</div>
+                  <div class="item-sku">${itemDetailHtml(l.item)}${l.discount > 0.005 ? ` · less discount ${formatPKR(l.discount)}` : ''}</div>
                 </td>
-                <td>${l.quantity}</td>
+                <td>${esc(lineQtyLabel({ quantity: l.quantity, unitName: l.item.unitName }))}</td>
                 <td>${returned ? '-' : ''}${formatPKR(l.net)}</td>
               </tr>
             `).join('')}
@@ -614,8 +619,10 @@ export function Receipt({ order, showActions = false }: ReceiptProps) {
     text += `━━━━━━━━━━━━━━━━━━━━\n`;
     text += `*ITEMS*\n`;
     items.forEach((item) => {
-      text += `${item.quantity}x ${item.productName}\n`;
-      text += `   ${formatPKR(item.unitPriceAtSale * item.quantity)}\n`;
+      text += item.unitName
+        ? `${lineQtyLabel(item)} ${item.productName} @ ${linePriceLabel(item, formatPKR)}\n`
+        : `${lineQtyLabel(item)}x ${item.productName}\n`;
+      text += `   ${formatPKR(lineGross(item.unitPriceAtSale, item.quantity))}\n`;
     });
     text += `━━━━━━━━━━━━━━━━━━━━\n`;
     const breakdown = getOrderBreakdown(order, items);

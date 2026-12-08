@@ -24,6 +24,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { toast } from 'sonner';
+import { formatQty, roundQty, unitKind } from '@/lib/quantity';
 
 const productSchema = z.object({
   sku: z.string().min(1, 'SKU is required').max(50),
@@ -33,11 +34,13 @@ const productSchema = z.object({
   unitId: z.string().min(1, 'Unit is required'),
   costPrice: z.coerce.number().min(0, 'Must be positive'),
   sellingPrice: z.coerce.number().min(0, 'Must be positive'),
-  stockQuantity: z.coerce.number().int(),
-  lowStockThreshold: z.coerce.number().int().min(1, 'Must be at least 1'),
+  // Whole numbers unless the product is sold loose (checked on submit).
+  stockQuantity: z.coerce.number().finite(),
+  lowStockThreshold: z.coerce.number().finite().positive('Must be above 0'),
   expiryDate: z.string().optional(),
   barcode: z.string().max(100).optional(),
   barcodeEnabled: z.boolean().default(false),
+  soldLoose: z.boolean().default(false),
 });
 
 type ProductFormData = z.infer<typeof productSchema>;
@@ -71,6 +74,7 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
           expiryDate: product.expiryDate || '',
           barcode: product.barcode || '',
           barcodeEnabled: product.barcodeEnabled || false,
+          soldLoose: product.soldLoose || false,
         }
       : {
           sku: '',
@@ -85,11 +89,22 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
           expiryDate: '',
           barcode: '',
           barcodeEnabled: false,
+          soldLoose: false,
         },
   });
+  const soldLoose = form.watch('soldLoose');
+  const selectedUnit = units.find((u) => u.id === form.watch('unitId'));
+  const measuredUnit = ['kg', 'litre', 'gram', 'ml'].includes(unitKind(selectedUnit));
 
   const onSubmit = (raw: ProductFormData) => {
-    const data = { ...raw, sku: raw.sku.trim(), name: raw.name.trim(), barcode: raw.barcode?.trim() || '' };
+    const data = {
+      ...raw,
+      sku: raw.sku.trim(),
+      name: raw.name.trim(),
+      barcode: raw.barcode?.trim() || '',
+      stockQuantity: roundQty(raw.stockQuantity),
+      lowStockThreshold: roundQty(raw.lowStockThreshold),
+    };
     const fail = (field: keyof ProductFormData, message: string) => {
       form.setError(field, { message });
       setIsSubmitting(false);
@@ -119,6 +134,15 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
     if (!categories.some((c) => c.id === data.categoryId)) return fail('categoryId', 'Choose a category');
     if (!units.some((u) => u.id === data.unitId)) return fail('unitId', 'Choose a unit');
 
+    // Part quantities (2.5 kg) only make sense for loose goods; packed goods stay whole numbers.
+    const stockChanged = !product || !!form.formState.dirtyFields.stockQuantity;
+    if (!data.soldLoose && stockChanged && !Number.isInteger(data.stockQuantity)) {
+      return fail('stockQuantity', 'Whole numbers only. Tick "Sold loose" to keep part quantities like 2.5 kg.');
+    }
+    if (!data.soldLoose && !Number.isInteger(data.lowStockThreshold)) {
+      return fail('lowStockThreshold', 'Whole numbers only for items not sold loose.');
+    }
+
     if (product) {
       // Stock is only sent when it was changed in this form; otherwise sales made while the
       // form was open would be overwritten with the value it was opened with.
@@ -147,6 +171,7 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
         expiryDate: data.expiryDate || undefined,
         barcode: data.barcode || undefined,
         barcodeEnabled: data.barcodeEnabled || false,
+        soldLoose: data.soldLoose || false,
       });
       if (!saved) {
         setIsSubmitting(false);
@@ -246,6 +271,30 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
 
         <FormField
           control={form.control}
+          name="soldLoose"
+          render={({ field }) => (
+            <FormItem className="rounded-md border p-3 space-y-1">
+              <div className="flex flex-row items-center space-x-3 space-y-0">
+                <FormControl>
+                  <Checkbox checked={field.value} onCheckedChange={(v) => field.onChange(v === true)} />
+                </FormControl>
+                <FormLabel className="font-normal cursor-pointer">
+                  Sold loose: customer can buy any weight (½ kg, 250 g) or a rupee amount (Rs 100 worth)
+                </FormLabel>
+              </div>
+              <p className="text-xs text-muted-foreground pl-7">
+                {soldLoose
+                  ? `Price and stock are per ${selectedUnit?.name || 'unit'}${measuredUnit && selectedUnit ? ` (e.g. stock 2.5 = ${formatQty(2.5, selectedUnit)}, 0.25 = ${formatQty(0.25, selectedUnit)})` : ''}. At the till it asks for the weight or the amount.`
+                  : measuredUnit
+                    ? 'Leave off for packed items sold whole (e.g. "Milk 1L" pack). Tick it for goods weighed out of a sack or drum.'
+                    : 'Leave off for items sold in whole pieces.'}
+              </p>
+            </FormItem>
+          )}
+        />
+
+        <FormField
+          control={form.control}
           name="description"
           render={({ field }) => (
             <FormItem>
@@ -294,9 +343,9 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
             name="stockQuantity"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Stock Quantity</FormLabel>
+                <FormLabel>Stock Quantity{soldLoose && selectedUnit ? ` (${selectedUnit.name})` : ''}</FormLabel>
                 <FormControl>
-                  <Input {...field} type="number" min="0" />
+                  <Input {...field} type="number" min="0" step={soldLoose ? 'any' : 1} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -310,7 +359,7 @@ export function ProductForm({ product, onSuccess }: ProductFormProps) {
               <FormItem>
                 <FormLabel>Low Stock Alert</FormLabel>
                 <FormControl>
-                  <Input {...field} type="number" min="1" />
+                  <Input {...field} type="number" min={soldLoose ? 0 : 1} step={soldLoose ? 'any' : 1} />
                 </FormControl>
                 <FormMessage />
               </FormItem>

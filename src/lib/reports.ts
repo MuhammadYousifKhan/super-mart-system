@@ -2,16 +2,20 @@ import type {
   Category,
   Customer,
   CustomerTransaction,
+  Expense,
+  ExpenseCategory,
   Order,
   OrderItem,
   Product,
+  Staff,
   Supplier,
   SupplierPurchase,
 } from '@/types/pos';
 import { getOrderBreakdown } from '@/lib/orderMath';
 import { parseLocalDate, toLocalISODate, todayLocal } from '@/lib/dates';
 import { isExchangeOrder } from '@/lib/exchange';
-import { isCreditReversal } from '@/lib/ledger';
+import { customerEntryKind, isCreditReversal } from '@/lib/ledger';
+import { lineGross, unitShort } from '@/lib/quantity';
 
 export { isCreditReversal };
 
@@ -90,7 +94,7 @@ export interface SalesProfitReport {
    * discounts). Already taken off net sales; shown on its own so returns are visible.
    */
   returnsNet: number;
-  /** Units brought back on exchanges/returns. Already taken off itemsSold. */
+  /** Units brought back on exchanges/returns, taken off itemsSold. A loose return counts once here and isn't taken off. */
   returnedItems: number;
   /** Cancelled sale bills. A cancelled exchange is simply ignored and not counted here. */
   cancelledOrders: number;
@@ -135,7 +139,7 @@ function toRows(map: Map<string, Acc>): ProfitRow[] {
       key,
       label: a.label,
       orders: a.orders.size,
-      quantity: round2(a.quantity),
+      quantity: Math.round(a.quantity * 1000) / 1000,
       sales,
       cost,
       profit,
@@ -232,13 +236,13 @@ export function buildSalesProfitReport(args: {
     // Spread the cart-wide discount over the lines, so per-product sales add up to net sales.
     // An exchange has no cart-wide discount (every line already carries its full discount) and its
     // lines can net to zero or less, so they are taken as they are.
-    const lineNets = items.map((i) => i.unitPriceAtSale * i.quantity - i.discountAmount);
+    const lineNets = items.map((i) => lineGross(i.unitPriceAtSale, i.quantity) - i.discountAmount);
     const sumNets = lineNets.reduce((s, n) => s + n, 0);
     const factor = exchange ? 1 : sumNets > 0 ? breakdown.taxable / sumNets : 0;
 
     let orderCost = 0;
     items.forEach((item, idx) => {
-      const product = productById.get(item.productId);
+      const product = item.isCustom ? undefined : productById.get(item.productId);
       let unitCost = item.unitCostAtSale;
       if (unitCost === undefined || unitCost === null) {
         if (product) {
@@ -252,15 +256,28 @@ export function buildSalesProfitReport(args: {
       const lineCost = unitCost * item.quantity;
       const lineSales = lineNets[idx] * factor;
       orderCost += lineCost;
-      itemsSold += item.quantity;
+      // Item counts are in pieces. A loose sale (500 g of sugar) is one item, and part of it coming
+      // back later doesn't take a whole item off; it still counts once as an item brought back.
+      const loose = !!item.unitName || !Number.isInteger(item.quantity);
+      const pieces = loose ? (item.quantity > 0 ? 1 : 0) : item.quantity;
+      itemsSold += pieces;
       if (exchange && item.quantity < 0) {
-        returnedItems -= item.quantity;
+        returnedItems += loose ? 1 : -item.quantity;
         returnsNet -= lineSales;
       }
 
-      addTo(byProduct, item.productId || item.productName, item.productName, billId, item.quantity, lineSales, lineCost);
+      if (item.isCustom) {
+        // Items not in the system have no product or category; each description is its own row.
+        const name = item.productName.trim();
+        addTo(byProduct, `custom:${name.toLowerCase()}`, `${name} (not in system)`, billId, item.quantity, lineSales, lineCost);
+        addTo(byCategory, 'custom', 'Items not in system', billId, pieces, lineSales, lineCost);
+        return;
+      }
+      // Loose goods show their unit, so the quantity column reads as kilograms (or litres).
+      const productLabel = item.unitName ? `${item.productName} (${unitShort(item.unitName)})` : item.productName;
+      addTo(byProduct, item.productId || item.productName, productLabel, billId, item.quantity, lineSales, lineCost);
       const catId = product?.categoryId || '';
-      addTo(byCategory, catId || 'none', categoryName.get(catId) || 'Uncategorised', billId, item.quantity, lineSales, lineCost);
+      addTo(byCategory, catId || 'none', categoryName.get(catId) || 'Uncategorised', billId, pieces, lineSales, lineCost);
     });
 
     cost += orderCost;
@@ -268,11 +285,12 @@ export function buildSalesProfitReport(args: {
     addTo(byCashier, order.cashierId || order.cashierName, order.cashierName || 'Unknown', billId, 0, breakdown.taxable, orderCost);
   }
 
-  // Credit recovered: real customer payments, not reversals of cancelled credit bills.
+  // Credit recovered: real customer payments, not reversals of cancelled credit bills and not
+  // manual balance adjustments (no money changed hands).
   const recoveredByMethod = new Map<string, PaymentRow>();
   let creditRecovered = 0;
   for (const t of customerTransactions) {
-    if (t.type !== 'payment' || isCreditReversal(t) || !inRange(dayOf(t.createdAt), range)) continue;
+    if (t.type !== 'payment' || t.isAdjustment || isCreditReversal(t) || !inRange(dayOf(t.createdAt), range)) continue;
     creditRecovered += t.amount;
     const key = t.paymentMethod === 'card' ? 'Card' : 'Cash';
     const row = recoveredByMethod.get(key) || { method: key, orders: 0, amount: 0 };
@@ -370,8 +388,13 @@ export function buildCustomerLedger(customerId: string, transactions: CustomerTr
     transactions
       .filter((t) => t.customerId === customerId)
       .map((t) => {
-        const reversal = isCreditReversal(t);
-        const kind = t.type === 'credit' ? 'Credit sale' : reversal ? 'Reversal' : `Payment${t.paymentMethod ? ` (${t.paymentMethod})` : ''}`;
+        const entryKind = customerEntryKind(t);
+        const kind =
+          entryKind === 'Payment'
+            ? `Payment${t.paymentMethod ? ` (${t.paymentMethod})` : ''}`
+            : entryKind === 'Credit reversal'
+              ? 'Reversal'
+              : entryKind;
         return {
           id: t.id,
           date: dayOf(t.createdAt),
@@ -452,7 +475,8 @@ export function buildCustomerOutstanding(
         open.push({ day, remaining: t.amount });
         lastCreditDate = day;
       } else {
-        if (!isCreditReversal(t)) lastPaymentDate = day;
+        // A debit adjustment lowers what is owed like a payment, but no money came in.
+        if (!isCreditReversal(t) && !t.isAdjustment) lastPaymentDate = day;
         let left = t.amount;
         while (left > 0 && open.length > 0) {
           const take = Math.min(left, open[0].remaining);
@@ -508,7 +532,7 @@ export function buildCustomerPayments(
 ): CustomerPaymentRow[] {
   const names = new Map(customers.map((c) => [c.id, c.name]));
   return transactions
-    .filter((t) => t.type === 'payment' && !isCreditReversal(t) && inRange(dayOf(t.createdAt), range))
+    .filter((t) => t.type === 'payment' && !t.isAdjustment && !isCreditReversal(t) && inRange(dayOf(t.createdAt), range))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((t) => ({
       id: t.id,
@@ -672,7 +696,7 @@ export function buildStockReport(args: {
     const expiry: ExpiryStatus =
       daysToExpiry === null || units === 0 ? null : daysToExpiry < 0 ? 'expired' : daysToExpiry <= expiryDays ? 'expiring' : null;
     // A return of something sold before the window can leave the net below zero: that is still "not sold".
-    const soldRecently = Math.max(round2(recent.get(p.id) || 0), 0);
+    const soldRecently = Math.max(Math.round((recent.get(p.id) || 0) * 1000) / 1000, 0);
 
     costValue += units * p.costPrice;
     retailValue += units * p.sellingPrice;
@@ -712,3 +736,86 @@ export function buildStockReport(args: {
     slowCount,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Expenses
+// ---------------------------------------------------------------------------
+
+export interface ExpenseGroupRow {
+  key: string;
+  label: string;
+  count: number;
+  amount: number;
+  /** Share of all expenses in the period, in percent. */
+  share: number;
+}
+
+export interface ExpenseReport {
+  total: number;
+  count: number;
+  /** Salaries, wages, advances and bonuses (expenses linked to a staff member). */
+  staffPay: number;
+  byCategory: ExpenseGroupRow[];
+  byStaff: ExpenseGroupRow[];
+  /** Every expense in the period, newest first. */
+  list: Expense[];
+}
+
+/** Expenses in a period (by expense date), totalled by category and by staff member. */
+export function buildExpenseReport(args: {
+  range: DateRange;
+  expenses: Expense[];
+  categories: ExpenseCategory[];
+  staff: Staff[];
+}): ExpenseReport {
+  const { range, expenses, categories, staff } = args;
+  const categoryName = new Map(categories.map((c) => [c.id, c.name]));
+  const staffName = new Map(staff.map((s) => [s.id, s.name]));
+  const list = expenses
+    .filter((e) => inRange(e.date, range))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+
+  const group = (rows: Expense[], keyOf: (e: Expense) => string, labelOf: (e: Expense) => string) => {
+    const map = new Map<string, { label: string; count: number; amount: number }>();
+    for (const e of rows) {
+      const key = keyOf(e);
+      const g = map.get(key) || { label: labelOf(e), count: 0, amount: 0 };
+      g.count += 1;
+      g.amount += e.amount;
+      map.set(key, g);
+    }
+    return map;
+  };
+
+  const total = round2(list.reduce((s, e) => s + e.amount, 0));
+  const toRowsSorted = (map: Map<string, { label: string; count: number; amount: number }>): ExpenseGroupRow[] =>
+    [...map.entries()]
+      .map(([key, g]) => ({
+        key,
+        label: g.label,
+        count: g.count,
+        amount: round2(g.amount),
+        share: total > 0 ? round2((g.amount / total) * 100) : 0,
+      }))
+      .sort((a, b) => b.amount - a.amount);
+
+  const staffPayments = list.filter((e) => e.staffId || e.staffName);
+  return {
+    total,
+    count: list.length,
+    staffPay: round2(staffPayments.reduce((s, e) => s + e.amount, 0)),
+    byCategory: toRowsSorted(group(list, (e) => e.categoryId, (e) => categoryName.get(e.categoryId) || 'Deleted category')),
+    byStaff: toRowsSorted(
+      group(
+        staffPayments,
+        (e) => e.staffId || `name:${e.staffName}`,
+        (e) => (e.staffId ? staffName.get(e.staffId) : undefined) ?? e.staffName ?? 'Staff'
+      )
+    ),
+    list,
+  };
+}
+
+/** Total of the expenses dated in a period. */
+export const expensesInRange = (expenses: Expense[], range: DateRange) =>
+  round2(expenses.reduce((s, e) => (inRange(e.date, range) ? s + e.amount : s), 0));
