@@ -1,310 +1,517 @@
-import { useEffect, useState } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  AlertCircle,
-  ArrowLeft,
-  ArrowRight,
-  BadgeCheck,
-  CalendarClock,
-  Eye,
-  EyeOff,
-  Loader2,
-  Lock,
-  Mail,
-  Moon,
-  ScanLine,
-  Sun,
-  TrendingUp,
-  WifiOff,
-} from 'lucide-react';
-import { toast } from 'sonner';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { useAuth } from '@/contexts/useAuth';
-import { useShowroom } from '@/contexts/useShowroom';
+import { useStore } from '@/contexts/useStore';
 import { useTheme } from '@/contexts/ThemeContext';
-import appIcon from '@/assets/scooter-icon.svg';
-import { checkServer, type ServerState } from '@/data/cloudSync';
-import { cn } from '@/lib/utils';
+import { AlertCircle, Eye, EyeOff, ArrowLeft, Mail, Lock, Loader2, ShieldCheck, Zap, BarChart3, Sun, Moon } from 'lucide-react';
+import { toast } from 'sonner';
+import appIcon from '@/assets/supermart-icon.svg';
 
-const LOCAL_MODE = !import.meta.env.VITE_SUPABASE_URL;
-const PROJECT_REF = String(import.meta.env.VITE_SUPABASE_URL || '')
-  .replace('https://', '')
-  .replace('http://', '')
-  .split('.')[0];
-
-/** Shows, before signing in, whether the app reaches its Supabase project and the database is set up. */
-function ConnectionStatus() {
-  const [state, setState] = useState<ServerState | 'checking'>('checking');
-  useEffect(() => {
-    if (LOCAL_MODE) return;
-    let alive = true;
-    const run = () =>
-      checkServer()
-        .then((s) => alive && setState(s))
-        .catch(() => alive && setState('unreachable'));
-    void run();
-    const t = window.setInterval(run, 15000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, []);
-  if (LOCAL_MODE) {
-    return (
-      <p className="mt-6 flex items-center justify-center gap-2 text-[12.5px] text-muted-foreground">
-        <span className="h-2 w-2 rounded-full bg-slate-400" /> Local mode: data stays on this device (no Supabase in .env)
-      </p>
-    );
-  }
-  const view = {
-    checking: { dot: 'bg-slate-400 animate-pulse', text: 'Checking the connection to Supabase...', tone: 'text-muted-foreground' },
-    ready: { dot: 'bg-emerald-500', text: 'Connected to Supabase · database ready', tone: 'text-success' },
-    'needs-setup': { dot: 'bg-amber-500', text: 'Supabase reached, but the database is not set up: run SHOWROOM_SETUP.sql', tone: 'text-warning' },
-    unreachable: { dot: 'bg-red-500', text: 'Cannot reach Supabase: check the internet and the URL in .env', tone: 'text-destructive' },
-  }[state];
-  return (
-    <div className="mt-6 rounded-lg border bg-card px-3 py-2.5 text-center shadow-card">
-      <p className={cn('flex items-center justify-center gap-2 text-[12.5px] font-medium', view.tone)}>
-        <span className={cn('h-2 w-2 rounded-full', view.dot)} /> {view.text}
-      </p>
-      <p className="mt-0.5 font-mono text-xs text-muted-foreground">Project: {PROJECT_REF}</p>
-    </div>
-  );
+/* ──────────────────────────────────────────────────────────────
+   Particles — tiny floating dots for the left hero panel
+   ────────────────────────────────────────────────────────────── */
+interface Particle {
+  id: number;
+  x: number;
+  y: number;
+  size: number;
+  speedX: number;
+  speedY: number;
+  opacity: number;
 }
 
-const FEATURES = [
-  { icon: ScanLine, title: 'Every scooter by its numbers', text: 'Motor, chassis and battery serials from stock-in to sale.' },
-  { icon: CalendarClock, title: 'Installments and recovery', text: 'Down payments, schedules, late fees and reminders.' },
-  { icon: TrendingUp, title: 'Ledgers, cash book and profit', text: 'Customer and supplier dues, profit per scooter, P&L.' },
-  { icon: WifiOff, title: 'Works offline', text: 'Keeps selling without internet and syncs when it is back.' },
-];
+function useParticles(count: number) {
+  const [particles, setParticles] = useState<Particle[]>([]);
 
-const DEMO_USERS = [
-  { email: 'admin@pos.com', role: 'Admin' },
-  { email: 'manager@pos.com', role: 'Manager' },
-  { email: 'sales@pos.com', role: 'Salesperson' },
-];
+  useEffect(() => {
+    const p: Particle[] = Array.from({ length: count }, (_, i) => ({
+      id: i,
+      x: Math.random() * 100,
+      y: Math.random() * 100,
+      size: Math.random() * 3 + 1,
+      speedX: (Math.random() - 0.5) * 0.3,
+      speedY: (Math.random() - 0.5) * 0.3,
+      opacity: Math.random() * 0.5 + 0.1,
+    }));
+    setParticles(p);
+  }, [count]);
 
+  return particles;
+}
+
+/* ──────────────────────────────────────────────────────────────
+   Live Clock
+   ────────────────────────────────────────────────────────────── */
+function useClock() {
+  const [time, setTime] = useState(new Date());
+  useEffect(() => {
+    const t = setInterval(() => setTime(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return time;
+}
+
+/* ──────────────────────────────────────────────────────────────
+   Typing Effect
+   ────────────────────────────────────────────────────────────── */
+function useTypewriter(words: string[], typingSpeed = 100, deletingSpeed = 60, pauseMs = 2000) {
+  const [text, setText] = useState('');
+  const [wordIndex, setWordIndex] = useState(0);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  useEffect(() => {
+    const currentWord = words[wordIndex];
+    const timeout = setTimeout(() => {
+      if (!isDeleting) {
+        setText(currentWord.slice(0, text.length + 1));
+        if (text.length + 1 === currentWord.length) {
+          setTimeout(() => setIsDeleting(true), pauseMs);
+        }
+      } else {
+        setText(currentWord.slice(0, text.length - 1));
+        if (text.length === 0) {
+          setIsDeleting(false);
+          setWordIndex((prev) => (prev + 1) % words.length);
+        }
+      }
+    }, isDeleting ? deletingSpeed : typingSpeed);
+
+    return () => clearTimeout(timeout);
+  }, [text, isDeleting, wordIndex, words, typingSpeed, deletingSpeed, pauseMs]);
+
+  return text;
+}
+
+/* ──────────────────────────────────────────────────────────────
+   Canvas — Animated connected particles
+   ────────────────────────────────────────────────────────────── */
+function ParticleCanvas({ isDark }: { isDark: boolean }) {
+  // Read through a ref so the running animation picks up theme changes without restarting.
+  const darkRef = useRef(isDark);
+  darkRef.current = isDark;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const particlesRef = useRef<{ x: number; y: number; vx: number; vy: number; r: number }[]>([]);
+  const animRef = useRef<number>(0);
+
+  const init = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const w = canvas.offsetWidth;
+    const h = canvas.offsetHeight;
+    canvas.width = w * 2;
+    canvas.height = h * 2;
+
+    const count = Math.floor((w * h) / 8000);
+    particlesRef.current = Array.from({ length: count }, () => ({
+      x: Math.random() * w * 2,
+      y: Math.random() * h * 2,
+      vx: (Math.random() - 0.5) * 0.8,
+      vy: (Math.random() - 0.5) * 0.8,
+      r: Math.random() * 2 + 0.5,
+    }));
+  }, []);
+
+  useEffect(() => {
+    init();
+    window.addEventListener('resize', init);
+
+    const animate = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const W = canvas.width;
+      const H = canvas.height;
+
+      ctx.clearRect(0, 0, W, H);
+
+      const pts = particlesRef.current;
+      for (const p of pts) {
+        p.x += p.vx;
+        p.y += p.vy;
+        if (p.x < 0) p.x = W;
+        if (p.x > W) p.x = 0;
+        if (p.y < 0) p.y = H;
+        if (p.y > H) p.y = 0;
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = darkRef.current ? 'rgba(99,182,255,0.5)' : 'rgba(37,99,235,0.45)';
+        ctx.fill();
+      }
+
+      // Draw connections
+      const maxDist = 160;
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dx = pts[i].x - pts[j].x;
+          const dy = pts[i].y - pts[j].y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < maxDist) {
+            ctx.beginPath();
+            ctx.moveTo(pts[i].x, pts[i].y);
+            ctx.lineTo(pts[j].x, pts[j].y);
+            const rgb = darkRef.current ? '99,182,255' : '37,99,235';
+            ctx.strokeStyle = `rgba(${rgb},${0.15 * (1 - dist / maxDist)})`;
+            ctx.lineWidth = 0.5;
+            ctx.stroke();
+          }
+        }
+      }
+
+      animRef.current = requestAnimationFrame(animate);
+    };
+
+    animRef.current = requestAnimationFrame(animate);
+
+    return () => {
+      cancelAnimationFrame(animRef.current);
+      window.removeEventListener('resize', init);
+    };
+  }, [init]);
+
+  return <canvas ref={canvasRef} className="lg-particle-canvas" />;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   LOGIN COMPONENT
+   ══════════════════════════════════════════════════════════════ */
 export default function Login() {
-  const { settings } = useShowroom();
-  const { login, resetPassword } = useAuth();
-  const { theme, toggle } = useTheme();
-  const navigate = useNavigate();
+  const { settings } = useStore();
+  // Name/logo come from the store settings saved on this PC; the last word gets the accent colour.
+  const storeName = settings.storeName?.trim() || 'Point of Sale';
+  const nameWords = storeName.split(/\s+/);
+  const nameAccent = nameWords.pop() as string;
+  const nameLead = nameWords.join(' ');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [forgot, setForgot] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-  const storeName = settings.storeName?.trim() || 'E-Scooter Showroom';
+  const [showPassword, setShowPassword] = useState(false);
+  const [isForgotPassword, setIsForgotPassword] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [focusedField, setFocusedField] = useState<string | null>(null);
+  const { login, resetPassword } = useAuth();
+  const { theme, toggle } = useTheme();
+  const isDark = theme === 'dark';
+  const navigate = useNavigate();
+  const clock = useClock();
+  const typedText = useTypewriter([
+    'Fast Billing',
+    'Smart Inventory',
+    'Real-time Analytics',
+    'Customer Ledger',
+    'Supplier Management',
+  ], 90, 50, 1800);
 
-  const submit = async (e: React.FormEvent) => {
+  useEffect(() => {
+    const t = setTimeout(() => setMounted(true), 100);
+    return () => clearTimeout(t);
+  }, []);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (forgot) {
-      if (!email) {
-        setError('Enter your email address.');
-        return;
-      }
-      setBusy(true);
-      const ok = await resetPassword(email);
-      setBusy(false);
-      if (ok) setForgot(false);
-      return;
-    }
-    setBusy(true);
-    const ok = await login(email, password);
-    setBusy(false);
-    if (ok) {
-      toast.success('Welcome back');
-      navigate('/dashboard');
+    setIsLoading(true);
+
+    const success = await login(email, password);
+
+    if (success) {
+      toast.success('Welcome back!');
+      navigate('/pos');
     } else {
-      setError('Email or password is not correct.');
+      setError('Invalid email or password');
     }
+
+    setIsLoading(false);
   };
 
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email) {
+      setError('Please enter your email address');
+      return;
+    }
+    setError('');
+    setIsLoading(true);
+
+    const success = await resetPassword(email);
+
+    if (success) {
+      setIsForgotPassword(false);
+      setPassword('');
+    }
+
+    setIsLoading(false);
+  };
+
+  const timeStr = clock.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+
+  const dateStr = clock.toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
   return (
-    <div className="grid min-h-screen bg-background lg:grid-cols-[1.05fr_1fr]">
-      {/* Brand panel */}
-      <aside className="relative hidden overflow-hidden bg-sidebar text-white lg:flex lg:flex-col">
-        <div className="bg-grid absolute inset-0 [mask-image:radial-gradient(ellipse_at_top_left,black_30%,transparent_75%)]" />
-        <div className="absolute -left-32 -top-32 h-[420px] w-[420px] rounded-full bg-blue-600/25 blur-[110px]" />
-        <div className="absolute -bottom-40 right-[-80px] h-[420px] w-[420px] rounded-full bg-emerald-500/20 blur-[120px]" />
+    <div className="lg-page">
+      {/* Theme toggle */}
+      <button
+        type="button"
+        className="lg-theme-toggle"
+        onClick={toggle}
+        aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+        title={isDark ? 'Light mode' : 'Dark mode'}
+      >
+        {isDark ? <Sun className="lg-theme-icon" /> : <Moon className="lg-theme-icon" />}
+      </button>
 
-        <div className="relative flex items-center gap-3 px-12 pt-10">
-          <div className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl bg-white/10 ring-1 ring-white/15">
-            <img src={settings.logo || appIcon} alt="" className="h-full w-full object-contain" />
-          </div>
-          <div>
-            <p className="text-[15px] font-semibold">{storeName}</p>
-            <p className="text-[12.5px] text-white/55">Showroom POS</p>
-          </div>
-        </div>
+      {/* ─────────────────────────────────────
+           LEFT HERO PANEL
+         ───────────────────────────────────── */}
+      <div className={`lg-hero ${mounted ? 'lg-hero--visible' : ''}`}>
+        {/* Animated canvas particles */}
+        <ParticleCanvas isDark={isDark} />
 
-        <div className="relative flex flex-1 flex-col justify-center px-12 py-10">
-          <p className="mb-4 inline-flex w-fit items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[12px] font-medium text-white/75">
-            <BadgeCheck className="h-3.5 w-3.5 text-emerald-400" /> Built for electric scooter showrooms
-          </p>
-          <h1 className="text-balance max-w-xl text-[40px] font-semibold leading-[1.1] tracking-tight">
-            Run the whole showroom from <span className="bg-gradient-to-r from-sky-300 to-emerald-300 bg-clip-text text-transparent">one screen</span>.
-          </h1>
-          <p className="mt-4 max-w-lg text-[15px] leading-relaxed text-white/60">
-            Stock-in, sales, bookings, installments, trade-ins and registrations, with ledgers and reports that always add up.
-          </p>
+        {/* Gradient overlays */}
+        <div className="lg-hero-gradient" />
 
-          <div className="mt-10 grid max-w-xl gap-4 sm:grid-cols-2">
-            {FEATURES.map((f) => (
-              <div key={f.title} className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 backdrop-blur-sm">
-                <f.icon className="h-5 w-5 text-sky-300" strokeWidth={1.8} />
-                <p className="mt-3 text-[14px] font-semibold">{f.title}</p>
-                <p className="mt-1 text-[12.5px] leading-relaxed text-white/55">{f.text}</p>
-              </div>
-            ))}
-          </div>
-        </div>
+        {/* Animated orbs */}
+        <div className="lg-orb lg-orb--1" />
+        <div className="lg-orb lg-orb--2" />
+        <div className="lg-orb lg-orb--3" />
 
-        <p className="relative px-12 pb-8 text-[12px] text-white/35">
-          © {new Date().getFullYear()} {storeName}
-        </p>
-      </aside>
+        {/* Barcode scanner line */}
+        <div className="lg-scanline" />
 
-      {/* Form */}
-      <main className="relative flex flex-col">
-        <div className="flex items-center justify-between p-5 lg:justify-end">
-          <div className="flex items-center gap-2.5 lg:hidden">
-            <img src={settings.logo || appIcon} alt="" className="h-9 w-9 rounded-lg" />
-            <span className="text-[15px] font-semibold">{storeName}</span>
-          </div>
-          <Button variant="ghost" size="icon" onClick={toggle} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}>
-            {theme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
-          </Button>
-        </div>
-
-        <div className="flex flex-1 items-center justify-center px-5 pb-16">
-          <div className="w-full max-w-[400px]">
-            <div className="mb-8">
-              {forgot && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForgot(false);
-                    setError('');
-                  }}
-                  className="mb-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
-                >
-                  <ArrowLeft className="h-4 w-4" /> Back to sign in
-                </button>
+        {/* Content */}
+        <div className="lg-hero-content">
+          {/* Logo */}
+          <div className="lg-hero-logo">
+            <div className="lg-hero-logo-inner">
+              {settings.logo ? (
+                <img src={settings.logo} alt={storeName} className="w-full h-full object-contain p-2" />
+              ) : (
+                <img src={appIcon} alt="Super Mart POS" className="w-full h-full object-contain p-1" />
               )}
-              <h2 className="text-[26px] font-semibold tracking-tight">{forgot ? 'Reset your password' : 'Sign in'}</h2>
-              <p className="mt-1.5 text-[14px] text-muted-foreground">
-                {forgot ? 'Enter your email and we will send you a reset link.' : 'Use the account your showroom admin gave you.'}
-              </p>
             </div>
+            <div className="lg-hero-logo-pulse" />
+          </div>
 
-            <form onSubmit={submit} className="space-y-4">
-              {error && (
-                <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-[13px] font-medium text-destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0" /> {error}
-                </div>
+          <h1 className="lg-hero-title">
+            {nameLead && `${nameLead} `}<span className="lg-hero-title-accent">{nameAccent}</span>
+          </h1>
+
+          <p className="lg-hero-tagline">
+            Point of Sale System
+          </p>
+
+          {/* Typing animation */}
+          <div className="lg-hero-typed">
+            <span className="lg-hero-typed-text">{typedText}</span>
+            <span className="lg-hero-cursor">|</span>
+          </div>
+
+          {/* Feature pills */}
+          <div className="lg-hero-features">
+            <div className="lg-feature-pill lg-feature-pill--1">
+              <Zap className="lg-feature-icon" />
+              <span>Lightning Fast</span>
+            </div>
+            <div className="lg-feature-pill lg-feature-pill--2">
+              <ShieldCheck className="lg-feature-icon" />
+              <span>Bank-Grade Security</span>
+            </div>
+            <div className="lg-feature-pill lg-feature-pill--3">
+              <BarChart3 className="lg-feature-icon" />
+              <span>Smart Reports</span>
+            </div>
+          </div>
+
+          {/* Clock */}
+          <div className="lg-hero-clock">
+            <div className="lg-hero-time">{timeStr}</div>
+            <div className="lg-hero-date">{dateStr}</div>
+          </div>
+        </div>
+      </div>
+
+      {/* ─────────────────────────────────────
+           RIGHT FORM PANEL
+         ───────────────────────────────────── */}
+      <div className={`lg-form-panel ${mounted ? 'lg-form-panel--visible' : ''}`}>
+        {/* Subtle pattern */}
+        <div className="lg-form-pattern" />
+
+        <div className="lg-form-container">
+          {/* Mobile-only branding */}
+          <div className="lg-mobile-brand">
+            <div className="lg-mobile-logo">
+              {settings.logo ? (
+                <img src={settings.logo} alt={storeName} className="w-full h-full object-contain" />
+              ) : (
+                <img src={appIcon} alt="Super Mart POS" className="w-full h-full object-contain" />
               )}
-              <div className="space-y-1.5">
-                <Label htmlFor="email" className="text-[13px]">
-                  Email
-                </Label>
-                <div className="relative">
-                  <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    id="email"
+            </div>
+            <span className="lg-mobile-brand-text">{storeName}</span>
+          </div>
+
+          {/* Greeting */}
+          <div className="lg-form-header">
+            <h2 className="lg-form-title">
+              {isForgotPassword ? 'Reset Password' : 'Welcome back'}
+            </h2>
+            <p className="lg-form-subtitle">
+              {isForgotPassword
+                ? 'Enter your email and we\'ll send you a reset link'
+                : 'Enter your credentials to access the dashboard'}
+            </p>
+          </div>
+
+          {/* Error */}
+          {error && (
+            <div className="lg-error">
+              <AlertCircle className="lg-error-icon" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* ── Forgot Password ── */}
+          {isForgotPassword ? (
+            <form onSubmit={handleResetPassword} className="lg-form">
+              <div className="lg-field">
+                <label className="lg-label" htmlFor="reset-email">Email Address</label>
+                <div className={`lg-input-group ${focusedField === 'reset-email' ? 'lg-input-group--focused' : ''}`}>
+                  <Mail className="lg-input-pre-icon" />
+                  <input
+                    id="reset-email"
                     type="email"
-                    autoComplete="email"
-                    autoFocus
-                    required
-                    placeholder="you@showroom.pk"
+                    className="lg-input"
+                    placeholder="you@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="h-11 pl-9"
+                    onFocus={() => setFocusedField('reset-email')}
+                    onBlur={() => setFocusedField(null)}
+                    required
                   />
                 </div>
               </div>
-              {!forgot && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="password" className="text-[13px]">
-                      Password
-                    </Label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForgot(true);
-                        setError('');
-                      }}
-                      className="text-[12.5px] font-medium text-primary hover:underline"
-                    >
-                      Forgot password?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      id="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      required
-                      placeholder="Your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="h-11 pl-9 pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-              )}
-              <Button type="submit" size="lg" className="w-full" disabled={busy}>
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                {forgot ? 'Send reset link' : 'Sign in'}
-                {!busy && <ArrowRight className="h-4 w-4" />}
-              </Button>
+
+              <button type="submit" className="lg-submit" disabled={isLoading}>
+                <span className="lg-submit-bg" />
+                <span className="lg-submit-text">
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="lg-spin" />
+                      Sending…
+                    </>
+                  ) : (
+                    'Send Reset Link'
+                  )}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="lg-back"
+                onClick={() => { setIsForgotPassword(false); setError(''); }}
+              >
+                <ArrowLeft className="lg-back-icon" />
+                Back to Sign In
+              </button>
             </form>
-
-            {!forgot && <ConnectionStatus />}
-
-            {LOCAL_MODE && !forgot && (
-              <div className="mt-8 rounded-xl border bg-card p-4 shadow-card">
-                <p className="text-[12.5px] font-semibold">Demo accounts (this device only)</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">
-                  Password for all: <span className="font-mono font-medium text-foreground">password</span>
-                </p>
-                <div className="mt-3 grid gap-1.5">
-                  {DEMO_USERS.map((u) => (
-                    <button
-                      key={u.email}
-                      type="button"
-                      onClick={() => {
-                        setEmail(u.email);
-                        setPassword('password');
-                        setError('');
-                      }}
-                      className="flex items-center justify-between rounded-lg border border-transparent px-3 py-2 text-left text-[13px] transition-colors hover:border-border hover:bg-muted/60"
-                    >
-                      <span className="font-medium">{u.email}</span>
-                      <span className="text-[12px] text-muted-foreground">{u.role}</span>
-                    </button>
-                  ))}
+          ) : (
+            /* ── Sign In ── */
+            <form onSubmit={handleSubmit} className="lg-form">
+              {/* Email */}
+              <div className="lg-field">
+                <label className="lg-label" htmlFor="email">Email</label>
+                <div className={`lg-input-group ${focusedField === 'email' ? 'lg-input-group--focused' : ''}`}>
+                  <Mail className="lg-input-pre-icon" />
+                  <input
+                    id="email"
+                    type="email"
+                    className="lg-input"
+                    placeholder="you@example.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    onFocus={() => setFocusedField('email')}
+                    onBlur={() => setFocusedField(null)}
+                    required
+                  />
                 </div>
               </div>
-            )}
+
+              {/* Password */}
+              <div className="lg-field">
+                <div className="lg-label-row">
+                  <label className="lg-label" htmlFor="password">Password</label>
+                  <button
+                    type="button"
+                    className="lg-forgot-link"
+                    onClick={() => { setIsForgotPassword(true); setError(''); }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className={`lg-input-group ${focusedField === 'password' ? 'lg-input-group--focused' : ''}`}>
+                  <Lock className="lg-input-pre-icon" />
+                  <input
+                    id="password"
+                    type={showPassword ? 'text' : 'password'}
+                    className="lg-input lg-input--has-suffix"
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(null)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="lg-eye"
+                    onClick={() => setShowPassword(!showPassword)}
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="lg-eye-icon" /> : <Eye className="lg-eye-icon" />}
+                  </button>
+                </div>
+              </div>
+
+              <button type="submit" className="lg-submit" disabled={isLoading}>
+                <span className="lg-submit-bg" />
+                <span className="lg-submit-text">
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="lg-spin" />
+                      Signing in…
+                    </>
+                  ) : (
+                    <>
+                      Sign In
+                      <svg className="lg-arrow" viewBox="0 0 24 24" fill="none">
+                        <path d="M5 12h14M12 5l7 7-7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                      </svg>
+                    </>
+                  )}
+                </span>
+              </button>
+            </form>
+          )}
+
+          {/* Footer */}
+          <div className="lg-footer">
+            <div className="lg-footer-line" />
+            <span className="lg-footer-text">{storeName} — Point of Sale</span>
           </div>
         </div>
-      </main>
+      </div>
     </div>
   );
 }

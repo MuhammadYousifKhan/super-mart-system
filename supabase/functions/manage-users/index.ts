@@ -1,5 +1,4 @@
-// Supabase Edge Function: lets an admin manage staff accounts (Admin, Manager, Salesperson) from
-// inside the showroom POS.
+// Supabase Edge Function: lets an admin manage staff accounts from inside the POS app.
 //
 // Creating or deleting login accounts needs the project's service-role key, which must never be
 // shipped inside the app. This function holds it on the server, checks that the caller is signed
@@ -11,7 +10,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-const ROLES = ['admin', 'manager', 'salesperson'] as const;
+const ROLES = ['admin', 'cashier', 'frontdesk'] as const;
 type Role = (typeof ROLES)[number];
 
 const corsHeaders = {
@@ -76,8 +75,7 @@ Deno.serve(async (req) => {
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const fullName = String(body.fullName || '').trim();
-      const role: Role = isRole(body.role) ? body.role : 'salesperson';
-      const branchId = typeof body.branchId === 'string' && body.branchId ? body.branchId : null;
+      const role: Role = isRole(body.role) ? body.role : 'cashier';
       if (!fullName) return reply({ error: 'Please enter a full name' }, 400);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply({ error: 'Please enter a valid email' }, 400);
       if (password.length < 6) return reply({ error: 'Password must be at least 6 characters' }, 400);
@@ -96,13 +94,13 @@ Deno.serve(async (req) => {
 
       const { error: roleError } = await admin
         .from('user_roles')
-        .insert({ user_id: data.user.id, email, role, full_name: fullName, branch_id: branchId });
+        .insert({ user_id: data.user.id, email, role, full_name: fullName });
       if (roleError) {
         // Don't leave a login without a role behind.
         await admin.auth.admin.deleteUser(data.user.id);
         return reply({ error: roleError.message }, 400);
       }
-      return reply({ user: { id: data.user.id, email, fullName, role, branchId } });
+      return reply({ user: { id: data.user.id, email, fullName, role } });
     }
 
     case 'delete': {
@@ -111,7 +109,7 @@ Deno.serve(async (req) => {
       if (userId === caller.id) return reply({ error: 'You cannot delete your own account' }, 400);
       if (await isLastAdmin(userId)) return reply({ error: 'The last admin cannot be deleted' }, 400);
       // Their user_roles row is removed with them (on delete cascade). Their past sales keep the
-      // salesperson name they were saved with.
+      // cashier name they were saved with.
       const { error } = await admin.auth.admin.deleteUser(userId);
       if (error) return reply({ error: error.message }, 400);
       return reply({ ok: true });
@@ -136,15 +134,6 @@ Deno.serve(async (req) => {
         if (await isLastAdmin(userId)) return reply({ error: 'The last admin cannot be changed to another role' }, 400);
       }
       const { error } = await admin.from('user_roles').update({ role: body.role }).eq('user_id', userId);
-      if (error) return reply({ error: error.message }, 400);
-      return reply({ ok: true });
-    }
-
-    case 'set_branch': {
-      const userId = String(body.userId || '');
-      if (!userId) return reply({ error: 'No user given' }, 400);
-      const branchId = typeof body.branchId === 'string' && body.branchId ? body.branchId : null;
-      const { error } = await admin.from('user_roles').update({ branch_id: branchId }).eq('user_id', userId);
       if (error) return reply({ error: error.message }, 400);
       return reply({ ok: true });
     }
